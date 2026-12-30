@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -730,7 +729,7 @@ void main() {
       // التحقق من زر مشاركة الآية كصورة
       Uint8List? sharedBytes;
       String? sharedName;
-      final done = Completer<void>();
+      var isDone = false;
       final fatiha = doc.findByNumber(1)!;
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
@@ -746,9 +745,7 @@ void main() {
             onShareAyahImage: (bytes, fileName) async {
               sharedBytes = bytes;
               sharedName = fileName;
-              if (!done.isCompleted) {
-                done.complete();
-              }
+              isDone = true;
             },
           ),
         ),
@@ -766,9 +763,14 @@ void main() {
       expect(shareBtn.onPressed, isNotNull);
       await tester.runAsync(() async {
         shareBtn.onPressed!();
-        await done.future.timeout(const Duration(seconds: 10));
       });
-      await tester.pump();
+      for (var i = 0; i < 800 && !isDone; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump();
+      }
+      expect(isDone, isTrue);
 
       expect(sharedName, 'ayah_1_1.png');
       expect(sharedBytes, isNotNull);

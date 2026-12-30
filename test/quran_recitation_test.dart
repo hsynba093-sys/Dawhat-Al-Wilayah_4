@@ -520,6 +520,7 @@ void main() {
       expect(find.textContaining('5.0 KB'), findsOneWidget);
 
       await tester.ensureVisible(find.text('حذف'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('حذف'));
       await tester.pumpAndSettle();
       expect(find.text('غير منزّل'), findsOneWidget);
