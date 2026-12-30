@@ -1188,10 +1188,13 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(partOne);
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('1/30 (3%)', skipOffstage: false));
+      await tester.pumpAndSettle();
       expect(find.text('1/30 (3%)'), findsOneWidget);
 
       // العودة للختمة الأساسية والتأكد من بقاء تقدمها كما هو
-      final mainChip = find.textContaining('الختمة الأساسية');
+      final mainChip =
+          find.textContaining('الختمة الأساسية', skipOffstage: false);
       await tester.ensureVisible(mainChip);
       await tester.pumpAndSettle();
       await tester.tap(mainChip);
