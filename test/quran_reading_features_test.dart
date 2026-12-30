@@ -732,6 +732,8 @@ void main() {
       String? sharedName;
       final done = Completer<void>();
       final fatiha = doc.findByNumber(1)!;
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
       await tester.pumpWidget(
         _wrapRtl(
           QuranSurahDetailScreen(

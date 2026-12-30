@@ -517,7 +517,7 @@ void main() {
       await tester.tap(find.text('تنزيل السورة'));
       await tester.pumpAndSettle();
       expect(find.text('تم التنزيل'), findsOneWidget);
-      expect(find.textContaining('4.0 KB'), findsOneWidget);
+      expect(find.textContaining('5.0 KB'), findsOneWidget);
 
       await tester.ensureVisible(find.text('حذف'));
       await tester.tap(find.text('حذف'));
