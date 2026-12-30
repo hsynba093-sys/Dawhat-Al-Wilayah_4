@@ -520,6 +520,11 @@ class QuranRecitationController extends ChangeNotifier {
           }
           _safeNotify();
         },
+        onDone: () {
+          if (opId == _downloadOpId) {
+            _downloadSub = null;
+          }
+        },
       );
     } catch (error) {
       if (_disposed || opId != _downloadOpId) {
