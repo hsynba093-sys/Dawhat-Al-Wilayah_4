@@ -11,15 +11,12 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _FakeRecitationSource implements QuranRecitationSource {
   _FakeRecitationSource({
-    this.enabled = true,
-    this.ready = true,
-    this.name = 'مصدر اختبار وهمي',
     this.bytesPerAyah = 2048,
   });
 
-  final bool enabled;
-  final bool ready;
-  final String name;
+  final bool enabled = true;
+  final bool ready = true;
+  final String name = 'مصدر اختبار وهمي';
   final int bytesPerAyah;
 
   @override

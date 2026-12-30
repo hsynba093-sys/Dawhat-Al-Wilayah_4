@@ -241,7 +241,6 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
   Future<void> _openSurah(
     QuranSurah surah, {
     double initialScrollOffset = 0.0,
-    String initialAyahQuery = '',
     int? initialAyahNumber,
     int? initialPageNumber,
   }) async {
@@ -252,7 +251,6 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
           noticeLines: _document.noticeLines,
           initialFavorite: _favoriteSurahs.contains(surah.id),
           initialScrollOffset: initialScrollOffset,
-          initialAyahQuery: initialAyahQuery,
           initialAyahNumber: initialAyahNumber,
           initialPageNumber: initialPageNumber,
           allSurahs: _document.surahs,
