@@ -1,0 +1,2750 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import '../../core/feedback/app_confirmation.dart';
+import '../../core/text/arabic_normalizer.dart';
+import '../../core/theme/app_theme.dart';
+import '../../l10n/app_localizations.dart';
+import '../reader/reader_service.dart';
+import '../settings/settings_controller.dart';
+import 'highlighted_quran_text.dart';
+import 'quran_ayah_image_service.dart';
+import 'quran_metadata.dart';
+import 'quran_models.dart';
+import 'quran_reading_service.dart';
+import 'quran_recitation_contracts.dart';
+import 'quran_recitation_controller.dart';
+import 'quran_recitation_sheet.dart';
+import 'quran_service.dart';
+
+/// لوحة الألوان الورقية الدافئة لوضع القراءة الورقي (Sepia).
+const AppPalette _kSepiaPalette = AppPalette(
+  background: Color(0xFFF4ECD8),
+  surface: Color(0xFFFAF3E3),
+  surfaceMuted: Color(0xFFEAE0C7),
+  border: Color(0xFFD5C5A3),
+  primary: Color(0xFF1D5B47),
+  primarySoft: Color(0xFFE2DFCA),
+  accent: Color(0xFF9A6B22),
+  accentSoft: Color(0xFFECE0C3),
+  textPrimary: Color(0xFF332719),
+  textSecondary: Color(0xFF6B5842),
+  bannerStart: Color(0xFF1D5B47),
+  bannerEnd: Color(0xFF287059),
+  onBanner: Color(0xFFFAF3E3),
+  danger: Color(0xFFA63434),
+);
+
+/// شاشة قراءة القرآن:
+/// - وضعا قراءة: آية آية، وصفحات متصلة حسب أرقام الصفحات في quran-data.xml.
+/// - خلفيات قراءة: فاتح، داكن، ورقي، مع تحكم بتباعد الأسطر وحجم الخط.
+/// - ملاحظة شخصية على الآية، نسخ ومشاركة الآية مع المرجع، علامات المفضلة، السجدات.
+/// - تمرير تلقائي بسرعة قابلة للتعديل يتوقف تلقائياً عند الخروج أو السحب أو الخلفية.
+/// - إبقاء الشاشة مضاءة أثناء القراءة فقط، وتسجيل وقت القراءة والصفحات لإحصائيات القراءة.
+class QuranSurahDetailScreen extends StatefulWidget {
+  const QuranSurahDetailScreen({
+    super.key,
+    required this.surah,
+    this.noticeLines = const <String>[],
+    required this.initialFavorite,
+    this.initialScrollOffset = 0.0,
+    this.initialAyahQuery = '',
+    this.initialAyahNumber,
+    this.initialPageNumber,
+    this.allSurahs,
+    this.metadata,
+    this.service,
+    this.readingService,
+    this.settingsController,
+    this.onShareAyah,
+    this.onShareAyahImage,
+    this.onWakelockChanged,
+    this.recitationSource,
+    this.audioEngine,
+    this.recitationDownloader,
+  });
+
+  final QuranSurah surah;
+  final List<String> noticeLines;
+  final bool initialFavorite;
+  final double initialScrollOffset;
+  final String initialAyahQuery;
+  final int? initialAyahNumber;
+  final int? initialPageNumber;
+  final List<QuranSurah>? allSurahs;
+  final QuranMetadata? metadata;
+  final QuranService? service;
+  final QuranReadingService? readingService;
+  final SettingsController? settingsController;
+  final Future<void> Function(String text)? onShareAyah;
+  final Future<void> Function(Uint8List pngBytes, String fileName)?
+      onShareAyahImage;
+  final Future<void> Function(bool enabled)? onWakelockChanged;
+  final QuranRecitationSource? recitationSource;
+  final QuranAudioEngine? audioEngine;
+  final QuranRecitationDownloader? recitationDownloader;
+
+  @override
+  State<QuranSurahDetailScreen> createState() => _QuranSurahDetailScreenState();
+}
+
+class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
+    with WidgetsBindingObserver {
+  static const double _fontStep = 0.15;
+  static const double _estimatedAyahExtent = 148.0;
+  static const double _estimatedPageExtent = 460.0;
+  static const Duration _autoScrollTick = Duration(milliseconds: 32);
+
+  late final QuranService _service;
+  late final QuranReadingService _readingService;
+  late final ScrollController _scrollController;
+  late final ScrollController _pageScrollController;
+  late final TextEditingController _searchController;
+
+  Timer? _saveOffsetTimer;
+  Timer? _autoScrollTimer;
+  bool _autoScrollActive = false;
+  bool _autoScrollBarVisible = false;
+
+  late QuranSurah _currentSurah;
+  List<QuranSurah> _allSurahs = const <QuranSurah>[];
+  QuranMetadata _metadata = QuranMetadata.empty;
+  QuranDocument _cachedFullDocument = QuranDocument.empty;
+
+  double _fontScale = ReaderService.defaultFontScale;
+  bool _isFavorite = false;
+  Set<String> _favoriteSurahs = <String>{};
+  Set<String> _bookmarkedAyahs = <String>{};
+  Map<String, String> _ayahNotes = <String, String>{};
+  QuranReadingPreferences _prefs = QuranReadingPreferences.defaults;
+
+  String _normalizedQuery = '';
+  String _imlaeiQuery = '';
+  List<QuranAyah> _visibleAyahs = const <QuranAyah>[];
+
+  int? _highlightedAyahNumber;
+  GlobalKey? _targetAyahKey;
+  int _jumpAttempts = 0;
+
+  double _lastSavedOffset = 0.0;
+  bool _hasSavedLastRead = false;
+  bool _wakelockActive = false;
+
+  // تتبع إحصائيات القراءة للجلسة الحالية
+  DateTime? _sessionStart;
+  final Set<int> _sessionPagesViewed = <int>{};
+  final Set<String> _sessionAyahsViewed = <String>{};
+  int? _activeTargetPage;
+  bool _statsFlushing = false;
+
+  // وضع الحفظ: إخفاء الآيات وكشفها بالضغط مع عداد تكرار المراجعة
+  bool _memorizationMode = false;
+  int _reviewTargetRepeats = 3;
+  int _reviewCompletedRepeats = 0;
+  final Set<String> _revealedAyahs = <String>{};
+
+  // متحكم هيكل مشغل التلاوة (يُنشأ عند الطلب لتوفير الذاكرة)
+  QuranRecitationController? _recitationController;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _setWakelock(true);
+    _sessionStart = DateTime.now();
+
+    _service = widget.service ?? const QuranService();
+    _readingService = widget.readingService ?? const QuranReadingService();
+    if (widget.settingsController?.themeMode == ThemeMode.dark) {
+      _prefs = _prefs.copyWith(background: QuranReadingBackground.dark);
+    }
+    _currentSurah = widget.surah;
+    _allSurahs = widget.allSurahs ?? const <QuranSurah>[];
+    _metadata = widget.metadata ?? QuranMetadata.empty;
+    _activeTargetPage = widget.initialPageNumber;
+    _isFavorite = widget.initialFavorite;
+    if (widget.initialFavorite) {
+      _favoriteSurahs = <String>{widget.surah.id};
+    }
+
+    if (_allSurahs.isNotEmpty && _metadata.isAvailable) {
+      _cachedFullDocument = QuranDocument(
+        surahs: _allSurahs,
+        totalAyahs: _allSurahs.fold<int>(0, (acc, s) => acc + s.ayahCount),
+        noticeLines: widget.noticeLines,
+        metadata: _metadata,
+      );
+    }
+
+    _recordCurrentVisiblePage();
+
+    _searchController = TextEditingController(text: widget.initialAyahQuery);
+    _normalizedQuery =
+        ArabicNormalizer.normalizeQuranSkeleton(widget.initialAyahQuery);
+    _imlaeiQuery =
+        ArabicNormalizer.normalizeQuranImlaei(widget.initialAyahQuery);
+    _highlightedAyahNumber = widget.initialAyahNumber;
+    if (_highlightedAyahNumber != null) {
+      _targetAyahKey = GlobalKey();
+    }
+    _recomputeVisibleAyahs();
+    _scrollController = ScrollController()..addListener(_onScroll);
+    _pageScrollController = ScrollController()..addListener(_onPageScroll);
+    _loadInitialState();
+  }
+
+  void _recordCurrentVisiblePage() {
+    final p = _activeTargetPage ??
+        _metadata.pageForAyah(
+          _currentSurah.number,
+          widget.initialAyahNumber ?? 1,
+        );
+    if (p != null && p >= 1 && p <= 604) {
+      _sessionPagesViewed.add(p);
+    }
+  }
+
+  Future<void> _setWakelock(bool enabled) async {
+    if (_wakelockActive == enabled) {
+      return;
+    }
+    _wakelockActive = enabled;
+    try {
+      final callback = widget.onWakelockChanged;
+      if (callback != null) {
+        await callback(enabled);
+      } else if (enabled) {
+        await WakelockPlus.enable();
+      } else {
+        await WakelockPlus.disable();
+      }
+    } catch (_) {
+      // يتجاهل خطأ المنصة غير المدعومة أو غياب القناة في الاختبارات دون انهيار.
+    }
+  }
+
+  Future<void> _flushReadingStats({bool restartSession = false}) async {
+    if (_statsFlushing) {
+      return;
+    }
+    final start = _sessionStart;
+    final now = DateTime.now();
+    final elapsed =
+        start != null ? now.difference(start).inSeconds.clamp(0, 86400) : 0;
+    final pagesSnapshot = Set<int>.from(_sessionPagesViewed);
+    final ayahsSnapshot = Set<String>.from(_sessionAyahsViewed);
+    _sessionStart = restartSession ? now : null;
+    if (elapsed == 0 && pagesSnapshot.isEmpty && ayahsSnapshot.isEmpty) {
+      return;
+    }
+    _statsFlushing = true;
+    final ayahCounts = <int, int>{
+      for (final s in _allSurahs) s.number: s.ayahCount,
+    };
+    try {
+      await _readingService.recordSession(
+        now: now,
+        elapsedSeconds: elapsed,
+        pages: pagesSnapshot,
+        ayahRefs: ayahsSnapshot,
+        surahAyahCounts: ayahCounts,
+      );
+      _sessionAyahsViewed.removeAll(ayahsSnapshot);
+      if (restartSession) {
+        _sessionPagesViewed.clear();
+        _recordCurrentVisiblePage();
+      }
+    } finally {
+      _statsFlushing = false;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _setWakelock(true);
+      _sessionStart ??= DateTime.now();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _stopAutoScroll();
+      if (_recitationController?.isPlaying == true) {
+        unawaited(_recitationController!.pause());
+      }
+      _setWakelock(false);
+      _flushReadingStats(restartSession: false);
+    }
+  }
+
+  Future<void> _loadInitialState() async {
+    final loaded = await Future.wait<Object>(<Future<Object>>[
+      _service.loadFontScale(),
+      _service.loadAyahBookmarks(),
+      _service.loadFavorites(),
+      if (_allSurahs.isEmpty || !_metadata.isAvailable)
+        _service.loadDocument()
+      else
+        Future<QuranDocument>.value(QuranDocument.empty),
+      _readingService.loadPreferences(),
+      _readingService.loadNotes(),
+    ]);
+    if (!mounted) {
+      return;
+    }
+
+    final savedScale = loaded[0] as double;
+    final bookmarks = loaded[1] as Set<String>;
+    final favSurahs = loaded[2] as Set<String>;
+    final doc = loaded[3] as QuranDocument;
+    final prefs = loaded[4] as QuranReadingPreferences;
+    final notes = loaded[5] as Map<String, String>;
+
+    // مواءمة خلفية القراءة مع إعداد المظهر العام إن لم يختر المستخدم الخلفية الورقية.
+    QuranReadingPreferences resolvedPrefs = prefs;
+    final controller = widget.settingsController;
+    if (controller != null && prefs.background != QuranReadingBackground.sepia) {
+      resolvedPrefs = prefs.copyWith(
+        background: controller.themeMode == ThemeMode.dark
+            ? QuranReadingBackground.dark
+            : QuranReadingBackground.light,
+      );
+    }
+
+    setState(() {
+      _fontScale = savedScale;
+      _bookmarkedAyahs = bookmarks;
+      _favoriteSurahs = favSurahs;
+      _isFavorite = favSurahs.contains(_currentSurah.id);
+      _prefs = resolvedPrefs;
+      _ayahNotes = notes;
+      if (_allSurahs.isEmpty && doc.isAvailable) {
+        _allSurahs = doc.surahs;
+      }
+      if (!_metadata.isAvailable && doc.metadata.isAvailable) {
+        _metadata = doc.metadata;
+      }
+      if (_allSurahs.isNotEmpty && _metadata.isAvailable) {
+        _cachedFullDocument = QuranDocument(
+          surahs: _allSurahs,
+          totalAyahs: _allSurahs.fold<int>(0, (acc, s) => acc + s.ayahCount),
+          noticeLines: widget.noticeLines,
+          metadata: _metadata,
+        );
+      }
+    });
+    _recordCurrentVisiblePage();
+
+    final startAyah = widget.initialAyahNumber ?? 1;
+    _lastSavedOffset = widget.initialScrollOffset;
+    _hasSavedLastRead = true;
+    await _service.saveLastRead(_currentSurah.id, widget.initialScrollOffset);
+    await _service.saveLastReadAyah(_currentSurah.number, startAyah);
+    if (startAyah > 1 || widget.initialScrollOffset > 0) {
+      await _service.saveSurahPosition(
+        _currentSurah.number,
+        startAyah,
+        widget.initialScrollOffset,
+      );
+    }
+
+    if (_isContinuousMode) {
+      _scheduleJumpToCurrentPage();
+    } else if (widget.initialAyahNumber != null) {
+      _scheduleJumpToAyah(widget.initialAyahNumber!);
+    } else if (widget.initialScrollOffset > 0 && _normalizedQuery.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scrollController.hasClients) {
+          return;
+        }
+        final maxExtent = _scrollController.position.maxScrollExtent;
+        final target = widget.initialScrollOffset.clamp(0.0, maxExtent);
+        _scrollController.jumpTo(target);
+      });
+    }
+  }
+
+  bool get _isContinuousMode =>
+      _prefs.mode == QuranReadingMode.continuousPages &&
+      _metadata.hasPages &&
+      _cachedFullDocument.isAvailable;
+
+  ScrollController get _activeScrollController =>
+      _isContinuousMode ? _pageScrollController : _scrollController;
+
+  void _scheduleJumpToCurrentPage() {
+    final targetPage = _activeTargetPage ??
+        _metadata.pageForAyah(
+          _currentSurah.number,
+          _highlightedAyahNumber ?? widget.initialAyahNumber ?? 1,
+        ) ??
+        1;
+    final pageIndex = _metadata.pageStarts
+        .indexWhere((p) => p.number == targetPage);
+    if (pageIndex <= 0) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_pageScrollController.hasClients) {
+        return;
+      }
+      final maxExtent = _pageScrollController.position.maxScrollExtent;
+      final totalPages = _metadata.pageStarts.length;
+      final estimate = totalPages > 1
+          ? ((pageIndex / totalPages) * maxExtent).clamp(0.0, maxExtent)
+          : (pageIndex * _estimatedPageExtent).clamp(0.0, maxExtent);
+      _pageScrollController.jumpTo(estimate);
+    });
+  }
+
+  void _scheduleJumpToAyah(int ayahNumber) {
+    final targetIndex =
+        _visibleAyahs.indexWhere((a) => a.ayahNumber == ayahNumber);
+    if (targetIndex < 0) {
+      return;
+    }
+    _jumpAttempts = 0;
+    _attemptEnsureAyahVisible(targetIndex);
+  }
+
+  void _attemptEnsureAyahVisible(int targetIndex) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) {
+        return;
+      }
+      final keyContext = _targetAyahKey?.currentContext;
+      if (keyContext != null) {
+        Scrollable.ensureVisible(
+          keyContext,
+          alignment: 0.08,
+          duration: const Duration(milliseconds: 220),
+        );
+        return;
+      }
+      if (_jumpAttempts >= 4) {
+        return;
+      }
+      _jumpAttempts += 1;
+      final maxExtent = _scrollController.position.maxScrollExtent;
+      final total = _visibleAyahs.length;
+      final ratioEstimate =
+          total > 1 ? (targetIndex / total) * maxExtent : 0.0;
+      final estimate = (_jumpAttempts == 1
+              ? targetIndex * _estimatedAyahExtent * _fontScale
+              : ratioEstimate)
+          .clamp(0.0, maxExtent);
+      _scrollController.jumpTo(estimate);
+      _attemptEnsureAyahVisible(targetIndex);
+    });
+  }
+
+  int _estimateVisibleAyahFromOffset(double offset) {
+    if (_visibleAyahs.isEmpty) {
+      return 1;
+    }
+    if (!_scrollController.hasClients) {
+      return _visibleAyahs.first.ayahNumber;
+    }
+    final maxExtent = _scrollController.position.maxScrollExtent;
+    if (maxExtent <= 0 || offset <= 0) {
+      return _visibleAyahs.first.ayahNumber;
+    }
+    final fraction = (offset / maxExtent).clamp(0.0, 1.0);
+    final idx = (fraction * (_visibleAyahs.length - 1))
+        .round()
+        .clamp(0, _visibleAyahs.length - 1);
+    return _visibleAyahs[idx].ayahNumber;
+  }
+
+  void _saveOffsetIfNeeded(double offset, {double minDelta = 1.0}) {
+    if (_normalizedQuery.isNotEmpty) {
+      return;
+    }
+    if (_hasSavedLastRead && (offset - _lastSavedOffset).abs() < minDelta) {
+      return;
+    }
+    final ayahNum = _estimateVisibleAyahFromOffset(offset);
+    final pageNum = _metadata.pageForAyah(_currentSurah.number, ayahNum);
+    if (pageNum != null) {
+      _sessionPagesViewed.add(pageNum);
+    }
+    _lastSavedOffset = offset;
+    _hasSavedLastRead = true;
+    _service.saveLastRead(_currentSurah.id, offset);
+    _service.saveLastReadAyah(_currentSurah.number, ayahNum);
+    _service.saveSurahPosition(_currentSurah.number, ayahNum, offset);
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients || _normalizedQuery.isNotEmpty) {
+      return;
+    }
+    _saveOffsetTimer?.cancel();
+    _saveOffsetTimer = Timer(const Duration(milliseconds: 600), () {
+      if (!_scrollController.hasClients) {
+        return;
+      }
+      _saveOffsetIfNeeded(_scrollController.offset, minDelta: 12.0);
+    });
+  }
+
+  void _onPageScroll() {
+    if (!_pageScrollController.hasClients || _metadata.pageStarts.isEmpty) {
+      return;
+    }
+    final maxExtent = _pageScrollController.position.maxScrollExtent;
+    if (maxExtent <= 0) {
+      return;
+    }
+    final fraction = (_pageScrollController.offset / maxExtent).clamp(0.0, 1.0);
+    final idx = (fraction * (_metadata.pageStarts.length - 1))
+        .round()
+        .clamp(0, _metadata.pageStarts.length - 1);
+    final page = _metadata.pageStarts[idx];
+    _activeTargetPage = page.number;
+    _sessionPagesViewed.add(page.number);
+  }
+
+  void _startAutoScroll() {
+    _autoScrollTimer?.cancel();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _autoScrollActive = true;
+      _autoScrollBarVisible = true;
+    });
+    _autoScrollTimer = Timer.periodic(_autoScrollTick, (_) {
+      if (!mounted) {
+        _stopAutoScroll(updateState: false, hideBar: true);
+        return;
+      }
+      final controller = _activeScrollController;
+      if (!controller.hasClients) {
+        return;
+      }
+      final maxExtent = controller.position.maxScrollExtent;
+      final step =
+          _prefs.autoScrollSpeed * (_autoScrollTick.inMilliseconds / 1000.0);
+      final next = controller.offset + step;
+      if (next >= maxExtent) {
+        controller.jumpTo(maxExtent);
+        _stopAutoScroll();
+        return;
+      }
+      controller.jumpTo(next);
+    });
+  }
+
+  void _stopAutoScroll({bool updateState = true, bool hideBar = false}) {
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = null;
+    if (updateState && mounted && (_autoScrollActive || (hideBar && _autoScrollBarVisible))) {
+      setState(() {
+        _autoScrollActive = false;
+        if (hideBar) {
+          _autoScrollBarVisible = false;
+        }
+      });
+    } else {
+      _autoScrollActive = false;
+      if (hideBar) {
+        _autoScrollBarVisible = false;
+      }
+    }
+  }
+
+  void _toggleAutoScroll() {
+    if (_autoScrollActive) {
+      _stopAutoScroll();
+    } else {
+      _startAutoScroll();
+    }
+  }
+
+  Future<void> _updatePreferences(QuranReadingPreferences next) async {
+    final prevMode = _prefs.mode;
+    setState(() => _prefs = next);
+    await _readingService.savePreferences(next);
+    if (next.mode != prevMode) {
+      _stopAutoScroll();
+      if (next.mode == QuranReadingMode.continuousPages &&
+          _metadata.hasPages &&
+          _cachedFullDocument.isAvailable) {
+        _activeTargetPage = _metadata.pageForAyah(
+          _currentSurah.number,
+          _highlightedAyahNumber ?? widget.initialAyahNumber ?? 1,
+        );
+        _scheduleJumpToCurrentPage();
+      }
+    }
+  }
+
+  void _recomputeVisibleAyahs() {
+    if (_normalizedQuery.isEmpty) {
+      _visibleAyahs = _currentSurah.ayahs;
+      return;
+    }
+    final filtered = <QuranAyah>[];
+    for (int i = 0; i < _currentSurah.ayahs.length; i++) {
+      if (_currentSurah.matchesAyahAt(i, _normalizedQuery, _imlaeiQuery)) {
+        filtered.add(_currentSurah.ayahs[i]);
+      }
+    }
+    _visibleAyahs = filtered;
+  }
+
+  void _onSearchChanged(String raw) {
+    setState(() {
+      _normalizedQuery = ArabicNormalizer.normalizeQuranSkeleton(raw);
+      _imlaeiQuery = ArabicNormalizer.normalizeQuranImlaei(raw);
+      _recomputeVisibleAyahs();
+    });
+  }
+
+  Future<void> _changeFontScale(double delta) async {
+    final next = (_fontScale + delta).clamp(
+      ReaderService.minFontScale,
+      ReaderService.maxFontScale,
+    );
+    if ((next - _fontScale).abs() < 0.001) {
+      return;
+    }
+    setState(() => _fontScale = next);
+    await _service.saveFontScale(next);
+  }
+
+  Future<void> _copyText(String text, {String? message}) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          duration: AppDurations.snackBar,
+          content: Text(message ?? context.l10n.readerCopied),
+        ),
+      );
+  }
+
+  Future<void> _copyAyahWithRef(QuranAyah ayah) {
+    return _copyText(
+      QuranService.formatAyahForShare(_currentSurah, ayah),
+      message: context.l10n.quranAyahCopiedWithRef,
+    );
+  }
+
+  Future<void> _shareAyahWithRef(QuranAyah ayah) async {
+    final text = QuranService.formatAyahForShare(_currentSurah, ayah);
+    try {
+      final customShare = widget.onShareAyah;
+      if (customShare != null) {
+        await customShare(text);
+      } else {
+        await SharePlus.instance.share(ShareParams(text: text));
+      }
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      await _copyText(
+        text,
+        message: context.l10n.quranAyahReadyToShare,
+      );
+    }
+  }
+
+  Future<void> _shareAyahAsImage(QuranAyah ayah) async {
+    final isSepia = _prefs.background == QuranReadingBackground.sepia;
+    final isDark = !isSepia &&
+        (_prefs.background == QuranReadingBackground.dark ||
+            Theme.of(context).brightness == Brightness.dark);
+    try {
+      final customShareImage = widget.onShareAyahImage;
+      if (customShareImage != null) {
+        final bytes = await QuranAyahImageService.renderAyahPng(
+          surah: _currentSurah,
+          ayah: ayah,
+          isDark: isDark,
+          isSepia: isSepia,
+        );
+        await customShareImage(
+          bytes,
+          QuranAyahImageService.fileNameFor(_currentSurah, ayah),
+        );
+      } else {
+        await QuranAyahImageService.shareAyahImage(
+          surah: _currentSurah,
+          ayah: ayah,
+          isDark: isDark,
+          isSepia: isSepia,
+        );
+      }
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      await _copyText(
+        QuranService.formatAyahForShare(_currentSurah, ayah),
+        message: context.l10n.quranAyahReadyToShare,
+      );
+    }
+  }
+
+  Future<void> _editAyahNote(QuranAyah ayah) async {
+    final l10n = context.l10n;
+    final refKey = ayah.refKey;
+    final existing = _ayahNotes[refKey] ?? '';
+    String draft = existing;
+
+    final result = await showDialog<String?>(
+      context: context,
+      builder: (dialogContext) {
+        final surahName = _cachedFullDocument.findByNumber(ayah.surahNumber)?.name ??
+            _currentSurah.name;
+        return AlertDialog(
+          title: Text(
+            '${l10n.quranPersonalNote} ($surahName: ${ayah.ayahNumber})',
+          ),
+          content: TextFormField(
+            initialValue: existing,
+            autofocus: true,
+            minLines: 2,
+            maxLines: 5,
+            onChanged: (value) => draft = value,
+            decoration: InputDecoration(
+              hintText: l10n.quranNoteHint,
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          actions: [
+            if (existing.isNotEmpty)
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(''),
+                child: Text(l10n.quranDeleteNote),
+              ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(null),
+              child: Text(l10n.tasbeehCancel),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(dialogContext).pop(draft),
+              child: Text(l10n.tasbeehSave),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (result == null || !mounted) {
+      return;
+    }
+    final updated = await _readingService.saveNote(refKey, result);
+    if (!mounted) {
+      return;
+    }
+    setState(() => _ayahNotes = updated);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          duration: AppDurations.snackBar,
+          content: Text(
+            result.trim().isEmpty ? l10n.quranNoteDeleted : l10n.quranNoteSaved,
+          ),
+        ),
+      );
+  }
+
+  Future<void> _copySurah() async {
+    final buffer = StringBuffer();
+    for (int i = 0; i < _currentSurah.ayahs.length; i++) {
+      if (i > 0) {
+        buffer.write('\n');
+      }
+      buffer.write(_currentSurah.ayahs[i].text);
+    }
+    await _copyText(buffer.toString());
+  }
+
+  Future<void> _showJumpToAyahDialog() async {
+    final l10n = context.l10n;
+    final maxAyah = _currentSurah.ayahCount;
+    if (maxAyah < 1) {
+      return;
+    }
+    String rawInput = '';
+    String? errorText;
+
+    final target = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            void submit() {
+              final parsed = QuranService.parseArabicOrAsciiInt(rawInput);
+              if (parsed == null || parsed < 1 || parsed > maxAyah) {
+                setDialogState(() {
+                  errorText = l10n.quranInvalidAyah;
+                });
+                return;
+              }
+              Navigator.of(dialogContext).pop(parsed);
+            }
+
+            return AlertDialog(
+              title: Text(l10n.quranJumpToAyah),
+              content: TextField(
+                autofocus: true,
+                keyboardType: TextInputType.number,
+                onChanged: (value) {
+                  rawInput = value;
+                  if (errorText != null) {
+                    setDialogState(() => errorText = null);
+                  }
+                },
+                onSubmitted: (_) => submit(),
+                decoration: InputDecoration(
+                  hintText: '1 - $maxAyah',
+                  errorText: errorText,
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: Text(l10n.tasbeehCancel),
+                ),
+                ElevatedButton(
+                  onPressed: submit,
+                  child: Text(l10n.quranJumpButton),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (target == null || !mounted) {
+      return;
+    }
+    _searchController.clear();
+    final targetPage = _metadata.pageForAyah(_currentSurah.number, target);
+    setState(() {
+      _normalizedQuery = '';
+      _imlaeiQuery = '';
+      _recomputeVisibleAyahs();
+      _highlightedAyahNumber = target;
+      _activeTargetPage = targetPage;
+      _targetAyahKey = GlobalKey();
+    });
+    _recordCurrentVisiblePage();
+    await _service.saveLastReadAyah(_currentSurah.number, target);
+    await _service.saveSurahPosition(
+      _currentSurah.number,
+      target,
+      _scrollController.hasClients ? _scrollController.offset : 0.0,
+    );
+    if (_isContinuousMode) {
+      _scheduleJumpToCurrentPage();
+    } else {
+      _scheduleJumpToAyah(target);
+    }
+  }
+
+  Future<void> _selectBackground(QuranReadingBackground bg) async {
+    final controller = widget.settingsController;
+    if (controller != null && bg != QuranReadingBackground.sepia) {
+      await controller.setThemeMode(
+        bg == QuranReadingBackground.dark ? ThemeMode.dark : ThemeMode.light,
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() => _prefs = _prefs.copyWith(background: bg));
+      // نُبقي المفتاح المخزن غير ورقي حتى يتبع القارئ إعداد المظهر العام دون تعارض.
+      await _readingService.savePreferences(
+        _prefs.copyWith(background: QuranReadingBackground.light),
+      );
+      return;
+    }
+    await _updatePreferences(_prefs.copyWith(background: bg));
+  }
+
+  Future<void> _toggleNightMode(BuildContext outerContext) async {
+    final isDark = _prefs.background == QuranReadingBackground.dark ||
+        (_prefs.background != QuranReadingBackground.sepia &&
+            Theme.of(outerContext).brightness == Brightness.dark &&
+            widget.settingsController?.themeMode != ThemeMode.light);
+    await _selectBackground(
+      isDark ? QuranReadingBackground.light : QuranReadingBackground.dark,
+    );
+  }
+
+  Future<void> _showDisplaySettingsSheet() async {
+    final l10n = context.l10n;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final canContinuous =
+                _metadata.hasPages && _cachedFullDocument.isAvailable;
+            return SafeArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(AppSpacing.lg),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      l10n.quranDisplaySettings,
+                      style: Theme.of(ctx).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                    // وضع القراءة
+                    Text(
+                      l10n.quranReadingModeLabel,
+                      style: Theme.of(ctx).textTheme.bodyMedium,
+                    ),
+                    const SizedBox(height: AppSpacing.xs),
+                    Wrap(
+                      spacing: AppSpacing.sm,
+                      children: [
+                        ChoiceChip(
+                          label: Text(l10n.quranModeAyahByAyah),
+                          selected:
+                              _prefs.mode == QuranReadingMode.ayahByAyah,
+                          onSelected: (_) async {
+                            await _updatePreferences(
+                              _prefs.copyWith(mode: QuranReadingMode.ayahByAyah),
+                            );
+                            if (ctx.mounted) {
+                              setSheetState(() {});
+                            }
+                          },
+                        ),
+                        ChoiceChip(
+                          label: Text(l10n.quranModeContinuousPages),
+                          selected: _prefs.mode ==
+                              QuranReadingMode.continuousPages,
+                          onSelected: canContinuous
+                              ? (_) async {
+                                  await _updatePreferences(
+                                    _prefs.copyWith(
+                                      mode: QuranReadingMode.continuousPages,
+                                    ),
+                                  );
+                                  if (ctx.mounted) {
+                                    setSheetState(() {});
+                                  }
+                                }
+                              : null,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                    // ألوان الخلفية
+                    Text(
+                      l10n.quranBackgroundLabel,
+                      style: Theme.of(ctx).textTheme.bodyMedium,
+                    ),
+                    const SizedBox(height: AppSpacing.xs),
+                    Wrap(
+                      spacing: AppSpacing.sm,
+                      children: [
+                        ChoiceChip(
+                          label: Text(l10n.quranBgLight),
+                          selected:
+                              _prefs.background == QuranReadingBackground.light,
+                          onSelected: (_) async {
+                            await _selectBackground(
+                              QuranReadingBackground.light,
+                            );
+                            if (ctx.mounted) {
+                              setSheetState(() {});
+                            }
+                          },
+                        ),
+                        ChoiceChip(
+                          label: Text(l10n.quranBgDark),
+                          selected:
+                              _prefs.background == QuranReadingBackground.dark,
+                          onSelected: (_) async {
+                            await _selectBackground(
+                              QuranReadingBackground.dark,
+                            );
+                            if (ctx.mounted) {
+                              setSheetState(() {});
+                            }
+                          },
+                        ),
+                        ChoiceChip(
+                          label: Text(l10n.quranBgSepia),
+                          selected:
+                              _prefs.background == QuranReadingBackground.sepia,
+                          onSelected: (_) async {
+                            await _selectBackground(
+                              QuranReadingBackground.sepia,
+                            );
+                            if (ctx.mounted) {
+                              setSheetState(() {});
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                    // تباعد الأسطر
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${l10n.quranLineSpacingLabel}: '
+                            '${_prefs.lineHeight.toStringAsFixed(2)}',
+                            style: Theme.of(ctx).textTheme.bodyMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      min: QuranReadingPreferences.minLineHeightPercent
+                          .toDouble(),
+                      max: QuranReadingPreferences.maxLineHeightPercent
+                          .toDouble(),
+                      divisions: 8,
+                      value: _prefs.lineHeightPercent.toDouble(),
+                      onChanged: (val) {
+                        setState(() {
+                          _prefs = _prefs.copyWith(
+                            lineHeightPercent: val.round(),
+                          );
+                        });
+                        setSheetState(() {});
+                      },
+                      onChangeEnd: (val) => _readingService.savePreferences(
+                        _prefs.copyWith(lineHeightPercent: val.round()),
+                      ),
+                    ),
+                    const Divider(),
+                    // التمرير التلقائي
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${l10n.quranAutoScroll} '
+                            '(${_prefs.autoScrollSpeed})',
+                            style: Theme.of(ctx).textTheme.bodyMedium,
+                          ),
+                        ),
+                        FilledButton.icon(
+                          onPressed: () {
+                            Navigator.of(sheetContext).pop();
+                            _toggleAutoScroll();
+                          },
+                          icon: Icon(
+                            _autoScrollActive
+                                ? Icons.pause_rounded
+                                : Icons.play_arrow_rounded,
+                            size: 18,
+                          ),
+                          label: Text(
+                            _autoScrollActive
+                                ? l10n.quranAutoScrollPause
+                                : l10n.quranAutoScrollStart,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      min: QuranReadingPreferences.minAutoScrollSpeed
+                          .toDouble(),
+                      max: QuranReadingPreferences.maxAutoScrollSpeed
+                          .toDouble(),
+                      divisions: 7,
+                      value: _prefs.autoScrollSpeed.toDouble(),
+                      onChanged: (val) {
+                        setState(() {
+                          _prefs = _prefs.copyWith(
+                            autoScrollSpeed: val.round(),
+                          );
+                        });
+                        setSheetState(() {});
+                      },
+                      onChangeEnd: (val) => _readingService.savePreferences(
+                        _prefs.copyWith(autoScrollSpeed: val.round()),
+                      ),
+                    ),
+                    const Divider(),
+                    // وضع الحفظ
+                    Material(
+                      type: MaterialType.transparency,
+                      child: SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(l10n.quranMemoMode),
+                        subtitle: Text(l10n.quranMemoHideAyahs),
+                        value: _memorizationMode,
+                        onChanged: (enabled) {
+                          setState(() {
+                            _memorizationMode = enabled;
+                            _revealedAyahs.clear();
+                            if (!enabled) {
+                              _reviewCompletedRepeats = 0;
+                            }
+                          });
+                          setSheetState(() {});
+                        },
+                      ),
+                    ),
+                    if (_memorizationMode)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${l10n.quranMemoRepeatLabel}: $_reviewTargetRepeats',
+                              style: Theme.of(ctx).textTheme.bodyMedium,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: '${l10n.quranMemoRepeatLabel} -',
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
+                            onPressed: _reviewTargetRepeats > 1
+                                ? () {
+                                    setState(() => _reviewTargetRepeats -= 1);
+                                    setSheetState(() {});
+                                  }
+                                : null,
+                            icon:
+                                const Icon(Icons.remove_circle_outline_rounded),
+                          ),
+                          IconButton(
+                            tooltip: '${l10n.quranMemoRepeatLabel} +',
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
+                            onPressed: _reviewTargetRepeats < 10
+                                ? () {
+                                    setState(() => _reviewTargetRepeats += 1);
+                                    setSheetState(() {});
+                                  }
+                                : null,
+                            icon: const Icon(Icons.add_circle_outline_rounded),
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _toggleSurahFavorite() async {
+    final l10n = context.l10n;
+    final wasFavorite = _isFavorite;
+    final nextValue = !wasFavorite;
+
+    setState(() {
+      _isFavorite = nextValue;
+      if (nextValue) {
+        _favoriteSurahs.add(_currentSurah.id);
+      } else {
+        _favoriteSurahs.remove(_currentSurah.id);
+      }
+    });
+    final favs = await _service.loadFavorites();
+    if (nextValue) {
+      favs.add(_currentSurah.id);
+    } else {
+      favs.remove(_currentSurah.id);
+    }
+    await _service.saveFavorites(favs);
+
+    if (!mounted) {
+      return;
+    }
+
+    if (wasFavorite) {
+      final surahId = _currentSurah.id;
+      AppConfirmation.showUndoBanner(
+        context,
+        message: l10n.readerFavoriteRemoved,
+        undoLabel: l10n.undoAction,
+        onUndo: () async {
+          if (mounted && _currentSurah.id == surahId) {
+            setState(() {
+              _isFavorite = true;
+              _favoriteSurahs.add(surahId);
+            });
+          }
+          final restored = await _service.loadFavorites();
+          restored.add(surahId);
+          await _service.saveFavorites(restored);
+        },
+      );
+    } else {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            duration: AppDurations.snackBar,
+            content: Text(l10n.readerFavoriteAdded),
+          ),
+        );
+    }
+  }
+
+  Future<void> _toggleAyahBookmark(QuranAyah ayah) async {
+    final l10n = context.l10n;
+    final ref = ayah.refKey;
+    final wasBookmarked = _bookmarkedAyahs.contains(ref);
+
+    setState(() {
+      if (wasBookmarked) {
+        _bookmarkedAyahs.remove(ref);
+      } else {
+        _bookmarkedAyahs.add(ref);
+      }
+    });
+    await _service.saveAyahBookmarks(_bookmarkedAyahs);
+
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          duration: AppDurations.snackBar,
+          content: Text(
+            wasBookmarked
+                ? l10n.quranBookmarkRemoved
+                : l10n.quranBookmarkAdded,
+          ),
+        ),
+      );
+  }
+
+  QuranSurah? _adjacentSurah(int delta) {
+    if (_allSurahs.isEmpty) {
+      return null;
+    }
+    final targetNumber = _currentSurah.number + delta;
+    if (targetNumber < 1 || targetNumber > 114) {
+      return null;
+    }
+    for (final s in _allSurahs) {
+      if (s.number == targetNumber) {
+        return s;
+      }
+    }
+    return null;
+  }
+
+  void _toggleRevealAyah(QuranAyah ayah) {
+    setState(() {
+      if (!_revealedAyahs.remove(ayah.refKey)) {
+        _revealedAyahs.add(ayah.refKey);
+      }
+    });
+  }
+
+  void _revealAllCurrentAyahs() {
+    setState(() {
+      for (final a in _currentSurah.ayahs) {
+        _revealedAyahs.add(a.refKey);
+      }
+    });
+  }
+
+  bool get _allCurrentSurahAyahsRevealed =>
+      _currentSurah.ayahs.every((a) => _revealedAyahs.contains(a.refKey));
+
+  void _hideAllCurrentAyahs() {
+    setState(() => _revealedAyahs.clear());
+  }
+
+  void _completeMemorizationRound() {
+    final l10n = context.l10n;
+    final nextCount = _reviewCompletedRepeats + 1;
+    setState(() {
+      _reviewCompletedRepeats = nextCount;
+      _revealedAyahs.clear();
+    });
+    if (nextCount >= _reviewTargetRepeats && mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            duration: AppDurations.snackBar,
+            content: Text(l10n.quranMemoRoundDone),
+          ),
+        );
+    }
+  }
+
+  Future<void> _switchToSurah(QuranSurah next) async {
+    _stopAutoScroll();
+    _saveOffsetTimer?.cancel();
+    if (_scrollController.hasClients) {
+      _saveOffsetIfNeeded(_scrollController.offset);
+    }
+    _searchController.clear();
+    final savedNext = await _service.loadSurahPosition(next.number);
+    if (!mounted) {
+      return;
+    }
+    final restoredAyah = savedNext?.ayahNumber;
+    final restoredOffset = savedNext?.scrollOffset ?? 0.0;
+    final nextPage = _metadata.pageForAyah(next.number, restoredAyah ?? 1);
+    setState(() {
+      _currentSurah = next;
+      _isFavorite = _favoriteSurahs.contains(next.id);
+      _normalizedQuery = '';
+      _imlaeiQuery = '';
+      _highlightedAyahNumber = restoredAyah;
+      _activeTargetPage = nextPage;
+      _targetAyahKey = restoredAyah != null ? GlobalKey() : null;
+      _revealedAyahs.clear();
+      _reviewCompletedRepeats = 0;
+      _recomputeVisibleAyahs();
+      _lastSavedOffset = restoredOffset;
+      _hasSavedLastRead = true;
+    });
+    _recordCurrentVisiblePage();
+    if (_isContinuousMode) {
+      _scheduleJumpToCurrentPage();
+    } else if (restoredAyah != null && restoredAyah > 1) {
+      _scheduleJumpToAyah(restoredAyah);
+    } else if (_scrollController.hasClients) {
+      final maxExtent = _scrollController.position.maxScrollExtent;
+      _scrollController.jumpTo(restoredOffset.clamp(0.0, maxExtent));
+    }
+    if (_recitationController != null) {
+      unawaited(_recitationController!.switchSurah(next.number, next.ayahCount));
+    }
+    await _service.saveLastRead(next.id, restoredOffset);
+    await _service.saveLastReadAyah(next.number, restoredAyah ?? 1);
+  }
+
+  QuranRecitationController _ensureRecitationController() {
+    return _recitationController ??= QuranRecitationController(
+      surahNumber: _currentSurah.number,
+      ayahCount: _currentSurah.ayahCount,
+      source: widget.recitationSource,
+      engine: widget.audioEngine,
+      downloader: widget.recitationDownloader,
+    );
+  }
+
+  Future<void> _showRecitationSheet() async {
+    final controller = _ensureRecitationController();
+    unawaited(controller.loadDownloadState());
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => RecitationPlayerSheet(controller: controller),
+    );
+  }
+
+  String _formatHeaderSubtitle(AppStrings l10n) {
+    final parts = <String>[
+      '${_currentSurah.number}',
+      '${_currentSurah.ayahCount} ${l10n.quranAyahCountLabel}',
+    ];
+    final rev = _metadata.revelationTypeFor(_currentSurah.number);
+    if (rev == RevelationType.meccan) {
+      parts.add(l10n.quranMakki);
+    } else if (rev == RevelationType.medinan) {
+      parts.add(l10n.quranMadani);
+    }
+    final range =
+        _metadata.juzRangeForSurah(_currentSurah.number, _currentSurah.ayahCount);
+    if (range != null) {
+      parts.add(
+        range.start == range.end
+            ? '${l10n.quranJuzLabel} ${range.start}'
+            : '${l10n.quranJuzLabel} ${range.start}–${range.end}',
+      );
+    }
+    final pages =
+        _metadata.pageRangeForSurah(_currentSurah.number, _currentSurah.ayahCount);
+    if (pages != null) {
+      parts.add(
+        pages.start == pages.end
+            ? '${l10n.quranPageLabel} ${pages.start}'
+            : '${l10n.quranPageLabel} ${pages.start}–${pages.end}',
+      );
+    }
+    return parts.join(' • ');
+  }
+
+  ThemeData _resolveReaderTheme() {
+    switch (_prefs.background) {
+      case QuranReadingBackground.dark:
+        return AppTheme.dark();
+      case QuranReadingBackground.sepia:
+        final base = AppTheme.light();
+        return base.copyWith(
+          scaffoldBackgroundColor: _kSepiaPalette.background,
+          appBarTheme: base.appBarTheme.copyWith(
+            backgroundColor: _kSepiaPalette.surface,
+            foregroundColor: _kSepiaPalette.textPrimary,
+          ),
+          extensions: const <ThemeExtension<dynamic>>[_kSepiaPalette],
+        );
+      case QuranReadingBackground.light:
+        return AppTheme.light();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _stopAutoScroll(updateState: false);
+    _setWakelock(false);
+    _flushReadingStats(restartSession: false);
+    _saveOffsetTimer?.cancel();
+    if (_scrollController.hasClients) {
+      _saveOffsetIfNeeded(_scrollController.offset);
+    }
+    final activePage = _activeTargetPage;
+    if (_isContinuousMode && activePage != null) {
+      final pageStart = _metadata.pageStartFor(activePage);
+      if (pageStart != null &&
+          (pageStart.ayahNumber > 1 ||
+              pageStart.surahNumber != _currentSurah.number)) {
+        _service.saveSurahPosition(
+          pageStart.surahNumber,
+          pageStart.ayahNumber,
+          0.0,
+        );
+      }
+    }
+    _recitationController?.dispose();
+    _recitationController = null;
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
+    _pageScrollController.removeListener(_onPageScroll);
+    _pageScrollController.dispose();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Widget _buildContinuousPagesView(
+    BuildContext themedContext,
+    AppStrings l10n,
+    AppPalette palette,
+    TextStyle? ayahStyle,
+  ) {
+    final pages = _metadata.pageStarts;
+    return ListView.builder(
+      controller: _pageScrollController,
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        AppSpacing.md,
+        AppSpacing.lg,
+        AppSpacing.xl,
+      ),
+      itemCount: pages.length,
+      itemBuilder: (context, index) {
+        final pageStart = pages[index];
+        final pageAyahs = _cachedFullDocument.ayahsOnPage(pageStart.number);
+        if (pageAyahs.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        final juzNum = _metadata.juzForAyah(
+          pageAyahs.first.surahNumber,
+          pageAyahs.first.ayahNumber,
+        );
+        final hizbInfo = _metadata.hizbForAyah(
+          pageAyahs.first.surahNumber,
+          pageAyahs.first.ayahNumber,
+        );
+        final hasObligatorySajda = pageAyahs.any(
+          (a) =>
+              _metadata.sajdaForAyah(a.surahNumber, a.ayahNumber)?.isObligatory ??
+              false,
+        );
+
+        final headerParts = <String>[
+          '${l10n.quranPageWord} ${pageStart.number}',
+          if (juzNum != null) '${l10n.quranJuzLabel} $juzNum',
+          if (hizbInfo != null) '${l10n.quranHizbLabel} ${hizbInfo.hizb}',
+        ];
+
+        final blocks = <Widget>[];
+        int? currentSurahNum;
+        final ayahBuffer = <QuranAyah>[];
+
+        void flushAyahBlock() {
+          if (ayahBuffer.isEmpty) {
+            return;
+          }
+          blocks.add(
+            _ContinuousPageTextBlock(
+              ayahs: List<QuranAyah>.from(ayahBuffer),
+              metadata: _metadata,
+              ayahNotes: _ayahNotes,
+              palette: palette,
+              ayahStyle: ayahStyle,
+              memorizationMode: _memorizationMode,
+              revealedAyahs: _revealedAyahs,
+              onAyahTap: _memorizationMode ? _toggleRevealAyah : _editAyahNote,
+            ),
+          );
+          ayahBuffer.clear();
+        }
+
+        for (final ayah in pageAyahs) {
+          _sessionAyahsViewed.add(ayah.refKey);
+          if (currentSurahNum != ayah.surahNumber) {
+            flushAyahBlock();
+            currentSurahNum = ayah.surahNumber;
+            if (ayah.ayahNumber == 1) {
+              final surahName =
+                  _cachedFullDocument.findByNumber(ayah.surahNumber)?.name ??
+                      QuranSurahNames.nameFor(ayah.surahNumber);
+              blocks.add(
+                Container(
+                  margin: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                    vertical: AppSpacing.xs,
+                  ),
+                  decoration: BoxDecoration(
+                    color: palette.primarySoft,
+                    borderRadius: BorderRadius.circular(AppRadii.sm),
+                  ),
+                  child: Text(
+                    surahName,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(themedContext)
+                        .textTheme
+                        .titleMedium
+                        ?.copyWith(color: palette.primary),
+                  ),
+                ),
+              );
+            }
+          }
+          ayahBuffer.add(ayah);
+        }
+        flushAyahBlock();
+
+        return Container(
+          margin: const EdgeInsets.only(bottom: AppSpacing.md),
+          padding: const EdgeInsets.all(AppSpacing.lg),
+          decoration: BoxDecoration(
+            color: palette.surface,
+            borderRadius: BorderRadius.circular(AppRadii.md),
+            border: Border.all(
+              color: hasObligatorySajda ? palette.danger : palette.border,
+              width: hasObligatorySajda ? 1.5 : 1.0,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      headerParts.join(' • '),
+                      style: Theme.of(themedContext)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: palette.textSecondary),
+                    ),
+                  ),
+                  if (hasObligatorySajda)
+                    Text(
+                      l10n.quranSajdaObligatory,
+                      style: Theme.of(themedContext)
+                          .textTheme
+                          .labelSmall
+                          ?.copyWith(
+                            color: palette.danger,
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                ],
+              ),
+              const Divider(height: AppSpacing.md),
+              ...blocks,
+              const SizedBox(height: AppSpacing.sm),
+              Align(
+                alignment: Alignment.center,
+                child: Text(
+                  '${pageStart.number}',
+                  style: Theme.of(themedContext)
+                      .textTheme
+                      .labelLarge
+                      ?.copyWith(color: palette.textSecondary),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildAutoScrollBar(
+    BuildContext themedContext,
+    AppStrings l10n,
+    AppPalette palette,
+  ) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.xs,
+      ),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        border: Border(top: BorderSide(color: palette.border)),
+      ),
+      child: Row(
+        children: [
+          IconButton(
+            tooltip: _autoScrollActive
+                ? l10n.quranAutoScrollPause
+                : l10n.quranAutoScrollStart,
+            onPressed: _toggleAutoScroll,
+            icon: Icon(
+              _autoScrollActive
+                  ? Icons.pause_circle_rounded
+                  : Icons.play_circle_rounded,
+              color: palette.primary,
+            ),
+          ),
+          Text(
+            '${l10n.quranAutoScrollSpeed}: ${_prefs.autoScrollSpeed}',
+            style: Theme.of(themedContext).textTheme.bodySmall,
+          ),
+          Expanded(
+            child: Slider(
+              min: QuranReadingPreferences.minAutoScrollSpeed.toDouble(),
+              max: QuranReadingPreferences.maxAutoScrollSpeed.toDouble(),
+              divisions: 7,
+              value: _prefs.autoScrollSpeed.toDouble(),
+              onChanged: (val) {
+                setState(() {
+                  _prefs = _prefs.copyWith(autoScrollSpeed: val.round());
+                });
+              },
+              onChangeEnd: (val) => _readingService.savePreferences(
+                _prefs.copyWith(autoScrollSpeed: val.round()),
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: l10n.tasbeehCancel,
+            onPressed: () => _stopAutoScroll(hideBar: true),
+            icon: const Icon(Icons.close_rounded, size: 20),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveTheme = _resolveReaderTheme();
+    final isDark = _prefs.background == QuranReadingBackground.dark;
+
+    Widget buildScreen(BuildContext themedContext) {
+      final l10n = themedContext.l10n;
+      final palette = themedContext.palette;
+      final baseBodySize =
+          Theme.of(themedContext).textTheme.bodyLarge?.fontSize ?? 16.0;
+      final ayahStyle = Theme.of(themedContext).textTheme.bodyLarge?.copyWith(
+            fontFamily: QuranService.quranFontFamily,
+            fontSize: (baseBodySize + 4.0) * _fontScale,
+            height: _prefs.lineHeight,
+            color: palette.textPrimary,
+          );
+
+      final visibleAyahs = _visibleAyahs;
+      final prevSurah = _adjacentSurah(-1);
+      final nextSurah = _adjacentSurah(1);
+
+      return PopScope(
+        canPop: true,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) {
+            _stopAutoScroll(updateState: false);
+            if (_scrollController.hasClients) {
+              _saveOffsetIfNeeded(_scrollController.offset);
+            }
+          }
+        },
+        child: Scaffold(
+          appBar: AppBar(
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _currentSurah.name,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  _formatHeaderSubtitle(l10n),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(themedContext).textTheme.bodySmall?.copyWith(
+                        color: palette.textSecondary,
+                      ),
+                ),
+              ],
+            ),
+            actions: [
+              IconButton(
+                tooltip: l10n.quranDisplaySettings,
+                visualDensity: VisualDensity.compact,
+                onPressed: _showDisplaySettingsSheet,
+                icon: const Icon(Icons.tune_rounded),
+              ),
+              IconButton(
+                tooltip: l10n.quranJumpToAyah,
+                visualDensity: VisualDensity.compact,
+                onPressed: _showJumpToAyahDialog,
+                icon: const Icon(Icons.pin_outlined),
+              ),
+              IconButton(
+                tooltip: l10n.quranNightMode,
+                visualDensity: VisualDensity.compact,
+                onPressed: () => _toggleNightMode(context),
+                icon: Icon(
+                  isDark ? Icons.light_mode_rounded : Icons.dark_mode_outlined,
+                ),
+              ),
+              IconButton(
+                tooltip: l10n.readerCopy,
+                visualDensity: VisualDensity.compact,
+                onPressed: _copySurah,
+                icon: const Icon(Icons.copy_rounded),
+              ),
+              IconButton(
+                tooltip: l10n.readerFavorite,
+                visualDensity: VisualDensity.compact,
+                onPressed: _toggleSurahFavorite,
+                icon: Icon(
+                  _isFavorite
+                      ? Icons.bookmark_rounded
+                      : Icons.bookmark_border_rounded,
+                  color: _isFavorite ? palette.accent : palette.textPrimary,
+                ),
+              ),
+            ],
+          ),
+          body: SafeArea(
+            child: Column(
+              children: [
+                // شريط التحكم بحجم الخط والبحث داخل السورة
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.lg,
+                    vertical: AppSpacing.xs,
+                  ),
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    border: Border(
+                      bottom: BorderSide(color: palette.border),
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.text_fields_rounded,
+                            size: 18,
+                            color: palette.primary,
+                          ),
+                          const SizedBox(width: AppSpacing.sm),
+                          Expanded(
+                            child: Text(
+                              '${l10n.readerFontSize}: ${(_fontScale * 100).round()}%',
+                              style:
+                                  Theme.of(themedContext).textTheme.bodyMedium,
+                            ),
+                          ),
+                          Semantics(
+                            button: true,
+                            label: l10n.quranRecitationTitle,
+                            child: IconButton(
+                              tooltip: l10n.quranRecitationTitle,
+                              constraints: const BoxConstraints(
+                                minWidth: 48,
+                                minHeight: 48,
+                              ),
+                              onPressed: _showRecitationSheet,
+                              icon: Icon(
+                                Icons.headphones_outlined,
+                                color: palette.primary,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: l10n.readerZoomOut,
+                            onPressed:
+                                _fontScale > ReaderService.minFontScale + 0.01
+                                    ? () => _changeFontScale(-_fontStep)
+                                    : null,
+                            icon: const Icon(
+                              Icons.remove_circle_outline_rounded,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: l10n.readerZoomIn,
+                            onPressed:
+                                _fontScale < ReaderService.maxFontScale - 0.01
+                                    ? () => _changeFontScale(_fontStep)
+                                    : null,
+                            icon: const Icon(Icons.add_circle_outline_rounded),
+                          ),
+                        ],
+                      ),
+                      if (!_isContinuousMode)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+                          child: TextField(
+                            controller: _searchController,
+                            onChanged: _onSearchChanged,
+                            decoration: InputDecoration(
+                              isDense: true,
+                              hintText: l10n.quranAyahSearchHint,
+                              prefixIcon: const Icon(Icons.search_rounded),
+                              suffixIcon: _normalizedQuery.isNotEmpty
+                                  ? IconButton(
+                                      onPressed: () {
+                                        _searchController.clear();
+                                        _onSearchChanged('');
+                                      },
+                                      icon: const Icon(Icons.close_rounded),
+                                    )
+                                  : null,
+                              filled: true,
+                              fillColor: palette.background,
+                              border: OutlineInputBorder(
+                                borderRadius:
+                                    BorderRadius.circular(AppRadii.sm),
+                                borderSide: BorderSide(color: palette.border),
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius:
+                                    BorderRadius.circular(AppRadii.sm),
+                                borderSide: BorderSide(color: palette.border),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (QuranMetadata.prayerPairSurahs
+                    .contains(_currentSurah.number))
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.lg,
+                      vertical: AppSpacing.sm,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.primarySoft,
+                      border: Border(
+                        bottom: BorderSide(color: palette.border),
+                      ),
+                    ),
+                    child: Text(
+                      l10n.quranPrayerPairNote,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(themedContext)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: palette.textPrimary),
+                    ),
+                  ),
+                if (_memorizationMode)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.md,
+                      vertical: AppSpacing.xs,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.accentSoft,
+                      border: Border(
+                        bottom: BorderSide(color: palette.border),
+                      ),
+                    ),
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: AppSpacing.xs,
+                      runSpacing: AppSpacing.xs,
+                      children: [
+                        Text(
+                          '${l10n.quranMemoRepeatLabel}: $_reviewCompletedRepeats / $_reviewTargetRepeats',
+                          style: Theme.of(themedContext)
+                              .textTheme
+                              .labelLarge
+                              ?.copyWith(color: palette.accent),
+                        ),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                          ),
+                          onPressed: _completeMemorizationRound,
+                          child: Text(l10n.quranMemoCompleteRound),
+                        ),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                          ),
+                          onPressed: _allCurrentSurahAyahsRevealed
+                              ? _hideAllCurrentAyahs
+                              : _revealAllCurrentAyahs,
+                          child: Text(
+                            _allCurrentSurahAyahsRevealed
+                                ? l10n.quranMemoHideAll
+                                : l10n.quranMemoRevealAll,
+                          ),
+                        ),
+                        if (_reviewCompletedRepeats > 0)
+                          IconButton(
+                            tooltip: l10n.quranMemoResetRounds,
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
+                            onPressed: () =>
+                                setState(() => _reviewCompletedRepeats = 0),
+                            icon: const Icon(Icons.replay_rounded, size: 20),
+                          ),
+                        IconButton(
+                          tooltip: l10n.quranMemoExit,
+                          constraints: const BoxConstraints(
+                            minWidth: 48,
+                            minHeight: 48,
+                          ),
+                          onPressed: () => setState(() {
+                            _memorizationMode = false;
+                            _revealedAyahs.clear();
+                            _reviewCompletedRepeats = 0;
+                          }),
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                        ),
+                      ],
+                    ),
+                  ),
+                Expanded(
+                  child: NotificationListener<ScrollStartNotification>(
+                    onNotification: (notification) {
+                      if (_autoScrollActive &&
+                          notification.dragDetails != null) {
+                        _stopAutoScroll();
+                      }
+                      return false;
+                    },
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 760),
+                        child: _isContinuousMode
+                            ? _buildContinuousPagesView(
+                                themedContext,
+                                l10n,
+                                palette,
+                                ayahStyle,
+                              )
+                            : visibleAyahs.isEmpty
+                                ? ListView(
+                                    padding:
+                                        const EdgeInsets.all(AppSpacing.lg),
+                                    children: [
+                                      Padding(
+                                        padding:
+                                            const EdgeInsets.all(AppSpacing.xl),
+                                        child: Text(
+                                          l10n.readerEmptySearch,
+                                          style: Theme.of(themedContext)
+                                              .textTheme
+                                              .bodyMedium,
+                                          textAlign: TextAlign.center,
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : ListView.builder(
+                                    controller: _scrollController,
+                                    padding: const EdgeInsets.fromLTRB(
+                                      AppSpacing.lg,
+                                      AppSpacing.md,
+                                      AppSpacing.lg,
+                                      AppSpacing.xl,
+                                    ),
+                                    itemCount: visibleAyahs.length,
+                                    itemBuilder: (context, index) {
+                                      final ayah = visibleAyahs[index];
+                                      _sessionAyahsViewed.add(ayah.refKey);
+                                      final isTarget =
+                                          _highlightedAyahNumber ==
+                                              ayah.ayahNumber;
+                                      final isBookmarked =
+                                          _bookmarkedAyahs.contains(ayah.refKey);
+                                      final noteText = _ayahNotes[ayah.refKey];
+                                      final hasNote =
+                                          noteText != null && noteText.isNotEmpty;
+                                      final sajda = _metadata.sajdaForAyah(
+                                        ayah.surahNumber,
+                                        ayah.ayahNumber,
+                                      );
+                                      final isObligatorySajda =
+                                          sajda?.isObligatory ?? false;
+
+                                      final juzNum = _metadata.hasJuz
+                                          ? _metadata.juzForAyah(
+                                              ayah.surahNumber,
+                                              ayah.ayahNumber,
+                                            )
+                                          : null;
+                                      final prevJuzNum =
+                                          index > 0 && _metadata.hasJuz
+                                              ? _metadata.juzForAyah(
+                                                  visibleAyahs[index - 1]
+                                                      .surahNumber,
+                                                  visibleAyahs[index - 1]
+                                                      .ayahNumber,
+                                                )
+                                              : null;
+                                      final hizbInfo = _metadata.hasHizbs
+                                          ? _metadata.hizbForAyah(
+                                              ayah.surahNumber,
+                                              ayah.ayahNumber,
+                                            )
+                                          : null;
+                                      final prevHizbInfo =
+                                          index > 0 && _metadata.hasHizbs
+                                              ? _metadata.hizbForAyah(
+                                                  visibleAyahs[index - 1]
+                                                      .surahNumber,
+                                                  visibleAyahs[index - 1]
+                                                      .ayahNumber,
+                                                )
+                                              : null;
+                                      final pageNum = _metadata.hasPages
+                                          ? _metadata.pageForAyah(
+                                              ayah.surahNumber,
+                                              ayah.ayahNumber,
+                                            )
+                                          : null;
+                                      final prevPageNum =
+                                          index > 0 && _metadata.hasPages
+                                              ? _metadata.pageForAyah(
+                                                  visibleAyahs[index - 1]
+                                                      .surahNumber,
+                                                  visibleAyahs[index - 1]
+                                                      .ayahNumber,
+                                                )
+                                              : null;
+
+                                      final metaParts = <String>[
+                                        if (juzNum != null &&
+                                            (index == 0 ||
+                                                juzNum != prevJuzNum))
+                                          '${l10n.quranJuzLabel} $juzNum',
+                                        if (hizbInfo != null &&
+                                            (index == 0 ||
+                                                hizbInfo.hizb !=
+                                                    prevHizbInfo?.hizb))
+                                          '${l10n.quranHizbLabel} ${hizbInfo.hizb}',
+                                        if (pageNum != null &&
+                                            (index == 0 ||
+                                                pageNum != prevPageNum))
+                                          '${l10n.quranPageLabel} $pageNum',
+                                      ];
+
+                                      final borderColor = isObligatorySajda
+                                          ? palette.danger
+                                          : isTarget
+                                              ? palette.primary
+                                              : palette.border;
+                                      final bgColor = isObligatorySajda
+                                          ? palette.danger.withAlpha(20)
+                                          : isTarget
+                                              ? palette.primarySoft
+                                              : palette.surface;
+
+                                      return Container(
+                                        key: isTarget ? _targetAyahKey : null,
+                                        margin: const EdgeInsets.only(
+                                          bottom: AppSpacing.sm,
+                                        ),
+                                        padding:
+                                            const EdgeInsets.all(AppSpacing.md),
+                                        decoration: BoxDecoration(
+                                          color: bgColor,
+                                          borderRadius: BorderRadius.circular(
+                                            AppRadii.md,
+                                          ),
+                                          border: Border.all(
+                                            color: borderColor,
+                                            width:
+                                                (isTarget || isObligatorySajda)
+                                                    ? 1.5
+                                                    : 1.0,
+                                          ),
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            Builder(
+                                              builder: (headerContext) {
+                                                final badge = Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: AppSpacing.sm,
+                                                    vertical: 2,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: isObligatorySajda
+                                                        ? palette.danger
+                                                        : palette.primarySoft,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                      AppRadii.sm,
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    '${ayah.ayahNumber}',
+                                                    style: Theme.of(
+                                                            themedContext)
+                                                        .textTheme
+                                                        .labelLarge
+                                                        ?.copyWith(
+                                                          color:
+                                                              isObligatorySajda
+                                                                  ? Colors.white
+                                                                  : palette
+                                                                      .primary,
+                                                        ),
+                                                  ),
+                                                );
+                                                final actions = <Widget>[
+                                                  IconButton(
+                                                    tooltip:
+                                                        l10n.quranPersonalNote,
+                                                    padding: EdgeInsets.zero,
+                                                    constraints:
+                                                        const BoxConstraints(
+                                                      minWidth: 48,
+                                                      minHeight: 48,
+                                                    ),
+                                                    onPressed: () =>
+                                                        _editAyahNote(ayah),
+                                                    icon: Icon(
+                                                      hasNote
+                                                          ? Icons
+                                                              .sticky_note_2_rounded
+                                                          : Icons
+                                                              .note_alt_outlined,
+                                                      size: 18,
+                                                      color: hasNote
+                                                          ? palette.accent
+                                                          : palette
+                                                              .textSecondary,
+                                                    ),
+                                                  ),
+                                                  IconButton(
+                                                    tooltip:
+                                                        l10n.quranBookmarkAyah,
+                                                    padding: EdgeInsets.zero,
+                                                    constraints:
+                                                        const BoxConstraints(
+                                                      minWidth: 48,
+                                                      minHeight: 48,
+                                                    ),
+                                                    onPressed: () =>
+                                                        _toggleAyahBookmark(
+                                                            ayah),
+                                                    icon: Icon(
+                                                      isBookmarked
+                                                          ? Icons
+                                                              .bookmark_added_rounded
+                                                          : Icons
+                                                              .bookmark_add_outlined,
+                                                      size: 19,
+                                                      color: isBookmarked
+                                                          ? palette.accent
+                                                          : palette
+                                                              .textSecondary,
+                                                    ),
+                                                  ),
+                                                  IconButton(
+                                                    tooltip: l10n.quranCopyAyah,
+                                                    padding: EdgeInsets.zero,
+                                                    constraints:
+                                                        const BoxConstraints(
+                                                      minWidth: 48,
+                                                      minHeight: 48,
+                                                    ),
+                                                    onPressed: () =>
+                                                        _copyAyahWithRef(ayah),
+                                                    icon: Icon(
+                                                      Icons.copy_rounded,
+                                                      size: 18,
+                                                      color:
+                                                          palette.textSecondary,
+                                                    ),
+                                                  ),
+                                                  IconButton(
+                                                    tooltip:
+                                                        l10n.quranShareAyah,
+                                                    padding: EdgeInsets.zero,
+                                                    constraints:
+                                                        const BoxConstraints(
+                                                      minWidth: 48,
+                                                      minHeight: 48,
+                                                    ),
+                                                    onPressed: () =>
+                                                        _shareAyahWithRef(ayah),
+                                                    icon: Icon(
+                                                      Icons.share_rounded,
+                                                      size: 18,
+                                                      color:
+                                                          palette.textSecondary,
+                                                    ),
+                                                  ),
+                                                  IconButton(
+                                                    tooltip: l10n
+                                                        .quranShareAyahImage,
+                                                    padding: EdgeInsets.zero,
+                                                    constraints:
+                                                        const BoxConstraints(
+                                                      minWidth: 48,
+                                                      minHeight: 48,
+                                                    ),
+                                                    onPressed: () =>
+                                                        _shareAyahAsImage(ayah),
+                                                    icon: Icon(
+                                                      Icons.image_outlined,
+                                                      size: 18,
+                                                      color:
+                                                          palette.textSecondary,
+                                                    ),
+                                                  ),
+                                                ];
+                                                final metaLabel = metaParts
+                                                        .isNotEmpty
+                                                    ? Flexible(
+                                                        child: Text(
+                                                          metaParts.join(' • '),
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: Theme.of(
+                                                                  themedContext)
+                                                              .textTheme
+                                                              .bodySmall
+                                                              ?.copyWith(
+                                                                color: palette
+                                                                    .textSecondary,
+                                                              ),
+                                                        ),
+                                                      )
+                                                    : null;
+                                                final isNarrow =
+                                                    MediaQuery.sizeOf(
+                                                              headerContext)
+                                                            .width <
+                                                        360;
+                                                if (isNarrow) {
+                                                  return Wrap(
+                                                    alignment: WrapAlignment
+                                                        .spaceBetween,
+                                                    crossAxisAlignment:
+                                                        WrapCrossAlignment
+                                                            .center,
+                                                    children: [
+                                                      Row(
+                                                        mainAxisSize:
+                                                            MainAxisSize.min,
+                                                        children: [
+                                                          badge,
+                                                          if (metaLabel !=
+                                                              null) ...[
+                                                            const SizedBox(
+                                                              width:
+                                                                  AppSpacing.sm,
+                                                            ),
+                                                            metaLabel,
+                                                          ],
+                                                        ],
+                                                      ),
+                                                      Wrap(children: actions),
+                                                    ],
+                                                  );
+                                                }
+                                                return Row(
+                                                  children: [
+                                                    badge,
+                                                    if (metaLabel != null) ...[
+                                                      const SizedBox(
+                                                        width: AppSpacing.sm,
+                                                      ),
+                                                      metaLabel,
+                                                    ],
+                                                    const Spacer(),
+                                                    ...actions,
+                                                  ],
+                                                );
+                                              },
+                                            ),
+                                            if (sajda != null) ...[
+                                              const SizedBox(
+                                                height: AppSpacing.xs,
+                                              ),
+                                              Row(
+                                                children: [
+                                                  Icon(
+                                                    isObligatorySajda
+                                                        ? Icons
+                                                            .warning_amber_rounded
+                                                        : Icons
+                                                            .bookmark_rounded,
+                                                    size: 16,
+                                                    color: isObligatorySajda
+                                                        ? palette.danger
+                                                        : palette.accent,
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  Text(
+                                                    isObligatorySajda
+                                                        ? l10n
+                                                            .quranSajdaObligatory
+                                                        : l10n
+                                                            .quranSajdaRecommended,
+                                                    style: Theme.of(
+                                                            themedContext)
+                                                        .textTheme
+                                                        .labelMedium
+                                                        ?.copyWith(
+                                                          color:
+                                                              isObligatorySajda
+                                                                  ? palette
+                                                                      .danger
+                                                                  : palette
+                                                                      .accent,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                        ),
+                                                  ),
+                                                  if (isObligatorySajda) ...[
+                                                    const SizedBox(
+                                                      width: AppSpacing.sm,
+                                                    ),
+                                                    Flexible(
+                                                      child: Text(
+                                                        l10n.quranSajdaObligatoryAlert,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: Theme.of(
+                                                                themedContext)
+                                                            .textTheme
+                                                            .bodySmall
+                                                            ?.copyWith(
+                                                              color: palette
+                                                                  .danger,
+                                                            ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ],
+                                              ),
+                                            ],
+                                            const SizedBox(
+                                              height: AppSpacing.xs,
+                                            ),
+                                             // نص الآية حرفياً كما ورد في ملف assets/data/quran-uthmani.txt دون أي تعديل.
+                                             if (_memorizationMode &&
+                                                 !_revealedAyahs
+                                                     .contains(ayah.refKey))
+                                               Semantics(
+                                                 button: true,
+                                                 label:
+                                                     '${l10n.quranAyahLabel} ${ayah.ayahNumber}، ${l10n.quranMemoTapToReveal}',
+                                                 child: InkWell(
+                                                   borderRadius:
+                                                       BorderRadius.circular(
+                                                     AppRadii.sm,
+                                                   ),
+                                                   onTap: () =>
+                                                       _toggleRevealAyah(ayah),
+                                                   child: Container(
+                                                     constraints:
+                                                         const BoxConstraints(
+                                                       minHeight: 56,
+                                                     ),
+                                                     alignment:
+                                                         Alignment.center,
+                                                     padding:
+                                                         const EdgeInsets.all(
+                                                       AppSpacing.md,
+                                                     ),
+                                                     decoration: BoxDecoration(
+                                                       color:
+                                                           palette.surfaceMuted,
+                                                       borderRadius:
+                                                           BorderRadius
+                                                               .circular(
+                                                         AppRadii.sm,
+                                                       ),
+                                                       border: Border.all(
+                                                         color: palette.border,
+                                                       ),
+                                                     ),
+                                                     child: Row(
+                                                       mainAxisAlignment:
+                                                           MainAxisAlignment
+                                                               .center,
+                                                       children: [
+                                                         Icon(
+                                                           Icons
+                                                               .visibility_off_outlined,
+                                                           size: 18,
+                                                           color: palette
+                                                               .textSecondary,
+                                                         ),
+                                                         const SizedBox(
+                                                           width: AppSpacing.xs,
+                                                         ),
+                                                         Text(
+                                                           l10n
+                                                               .quranMemoTapToReveal,
+                                                           style: Theme.of(
+                                                             themedContext,
+                                                           )
+                                                               .textTheme
+                                                               .bodyMedium
+                                                               ?.copyWith(
+                                                                 color: palette
+                                                                     .textSecondary,
+                                                               ),
+                                                         ),
+                                                       ],
+                                                     ),
+                                                   ),
+                                                 ),
+                                               )
+                                             else if (_memorizationMode)
+                                               GestureDetector(
+                                                 onTap: () =>
+                                                     _toggleRevealAyah(ayah),
+                                                 child: Semantics(
+                                                   label:
+                                                       '${l10n.quranAyahLabel} ${ayah.ayahNumber}: ${ayah.text}',
+                                                   child: Text(
+                                                     ayah.text,
+                                                     style: ayahStyle,
+                                                   ),
+                                                 ),
+                                               )
+                                             else
+                                               Semantics(
+                                                 label:
+                                                     '${l10n.quranAyahLabel} ${ayah.ayahNumber}: ${ayah.text}',
+                                                 child: _normalizedQuery
+                                                         .isNotEmpty
+                                                     ? HighlightedQuranText(
+                                                         text: ayah.text,
+                                                         query:
+                                                             _searchController
+                                                                 .text,
+                                                         selectable: true,
+                                                         style: ayahStyle,
+                                                       )
+                                                     : SelectableText(
+                                                         ayah.text,
+                                                         style: ayahStyle,
+                                                       ),
+                                               ),
+                                            if (hasNote) ...[
+                                              const SizedBox(
+                                                height: AppSpacing.sm,
+                                              ),
+                                              Container(
+                                                padding: const EdgeInsets.all(
+                                                  AppSpacing.sm,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: palette.accentSoft,
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                    AppRadii.sm,
+                                                  ),
+                                                  border: Border.all(
+                                                    color: palette.accent
+                                                        .withAlpha(90),
+                                                  ),
+                                                ),
+                                                child: Row(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: [
+                                                    Icon(
+                                                      Icons
+                                                          .sticky_note_2_rounded,
+                                                      size: 16,
+                                                      color: palette.accent,
+                                                    ),
+                                                    const SizedBox(
+                                                      width: AppSpacing.xs,
+                                                    ),
+                                                    Expanded(
+                                                      child: Text(
+                                                        noteText,
+                                                        style: Theme.of(
+                                                                themedContext)
+                                                            .textTheme
+                                                            .bodySmall
+                                                            ?.copyWith(
+                                                              color: palette
+                                                                  .textPrimary,
+                                                            ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (_autoScrollBarVisible)
+                  _buildAutoScrollBar(themedContext, l10n, palette),
+                if (!_isContinuousMode &&
+                    (prevSurah != null || nextSurah != null))
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.lg,
+                      vertical: AppSpacing.sm,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.surface,
+                      border: Border(
+                        top: BorderSide(color: palette.border),
+                      ),
+                    ),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 760),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: prevSurah != null
+                                    ? () => _switchToSurah(prevSurah)
+                                    : null,
+                                icon: const Icon(
+                                  Icons.arrow_back_rounded,
+                                  size: 18,
+                                ),
+                                label: Text(
+                                  l10n.quranPreviousSurah,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: AppSpacing.md),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: nextSurah != null
+                                    ? () => _switchToSurah(nextSurah)
+                                    : null,
+                                icon: const Icon(
+                                  Icons.arrow_forward_rounded,
+                                  size: 18,
+                                ),
+                                label: Text(
+                                  l10n.quranNextSurah,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Theme(
+      data: effectiveTheme,
+      child: Builder(builder: buildScreen),
+    );
+  }
+}
+
+/// كتلة نص متصلة لصفحة المصحف تربط كل آية وعلامتها بمستقبل نقر لفتح
+/// نافذة الملاحظة الشخصية نفسها مع التخلص الآمن من جميع المستقبلات عند الإغلاق.
+class _ContinuousPageTextBlock extends StatefulWidget {
+  const _ContinuousPageTextBlock({
+    required this.ayahs,
+    required this.metadata,
+    required this.ayahNotes,
+    required this.palette,
+    required this.ayahStyle,
+    this.memorizationMode = false,
+    this.revealedAyahs = const <String>{},
+    required this.onAyahTap,
+  });
+
+  final List<QuranAyah> ayahs;
+  final QuranMetadata metadata;
+  final Map<String, String> ayahNotes;
+  final AppPalette palette;
+  final TextStyle? ayahStyle;
+  final bool memorizationMode;
+  final Set<String> revealedAyahs;
+  final ValueChanged<QuranAyah> onAyahTap;
+
+  @override
+  State<_ContinuousPageTextBlock> createState() =>
+      _ContinuousPageTextBlockState();
+}
+
+class _ContinuousPageTextBlockState extends State<_ContinuousPageTextBlock> {
+  final List<TapGestureRecognizer> _recognizers = <TapGestureRecognizer>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _rebuildRecognizers();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ContinuousPageTextBlock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_hasSameAyahs(oldWidget.ayahs, widget.ayahs)) {
+      _disposeRecognizers();
+      _rebuildRecognizers();
+    }
+  }
+
+  bool _hasSameAyahs(List<QuranAyah> a, List<QuranAyah> b) {
+    if (a.length != b.length) {
+      return false;
+    }
+    for (int i = 0; i < a.length; i++) {
+      if (a[i].refKey != b[i].refKey) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _rebuildRecognizers() {
+    for (int i = 0; i < widget.ayahs.length; i++) {
+      void handleTap() => widget.onAyahTap(widget.ayahs[i]);
+      _recognizers.add(TapGestureRecognizer()..onTap = handleTap);
+      _recognizers.add(TapGestureRecognizer()..onTap = handleTap);
+    }
+  }
+
+  void _disposeRecognizers() {
+    for (final recognizer in _recognizers) {
+      recognizer.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  @override
+  void dispose() {
+    _disposeRecognizers();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final palette = widget.palette;
+    final ayahStyle = widget.ayahStyle;
+    final spans = <InlineSpan>[];
+
+    for (int i = 0; i < widget.ayahs.length; i++) {
+      final ayah = widget.ayahs[i];
+      final sajda = widget.metadata.sajdaForAyah(
+        ayah.surahNumber,
+        ayah.ayahNumber,
+      );
+      final isObligatory = sajda?.isObligatory ?? false;
+      final hasNote = widget.ayahNotes.containsKey(ayah.refKey);
+      final isHidden = widget.memorizationMode &&
+          !widget.revealedAyahs.contains(ayah.refKey);
+      final baseIdx = i * 2;
+
+      spans.add(
+        TextSpan(
+          text: isHidden ? '••••••••••' : ayah.text,
+          semanticsLabel: isHidden
+              ? '${l10n.quranAyahLabel} ${ayah.ayahNumber}، ${l10n.quranMemoTapToReveal}'
+              : null,
+          recognizer: _recognizers[baseIdx],
+          style: ayahStyle?.copyWith(
+            color: isHidden
+                ? palette.textSecondary
+                : (isObligatory ? palette.danger : palette.textPrimary),
+          ),
+        ),
+      );
+      spans.add(
+        TextSpan(
+          text: hasNote ? ' ﴿${ayah.ayahNumber}•﴾ ' : ' ﴿${ayah.ayahNumber}﴾ ',
+          recognizer: _recognizers[baseIdx + 1],
+          style: ayahStyle?.copyWith(
+            fontSize: (ayahStyle.fontSize ?? 20) * 0.8,
+            color: isObligatory
+                ? palette.danger
+                : (hasNote ? palette.accent : palette.primary),
+          ),
+        ),
+      );
+    }
+
+    return SelectionArea(
+      child: Text.rich(
+        TextSpan(children: spans),
+        textAlign: TextAlign.justify,
+        textDirection: TextDirection.rtl,
+      ),
+    );
+  }
+}
