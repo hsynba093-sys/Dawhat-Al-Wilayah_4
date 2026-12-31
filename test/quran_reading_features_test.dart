@@ -498,7 +498,7 @@ void main() {
       final ayahScrollable = tester.state<ScrollableState>(
         find
             .descendant(
-              of: find.byType(ScrollView),
+              of: find.byWidgetPredicate((w) => w is ScrollView),
               matching: find.byType(Scrollable),
             )
             .first,
@@ -539,7 +539,7 @@ void main() {
       final pageScrollable = tester.state<ScrollableState>(
         find
             .descendant(
-              of: find.byType(ScrollView),
+              of: find.byWidgetPredicate((w) => w is ScrollView),
               matching: find.byType(Scrollable),
             )
             .first,
@@ -615,7 +615,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        final scrollViewFinder = find.byType(ScrollView);
+        final scrollViewFinder = find.byWidgetPredicate((w) => w is ScrollView);
         expect(scrollViewFinder, findsOneWidget);
         final viewportBox =
             tester.renderObject<RenderBox>(scrollViewFinder);
