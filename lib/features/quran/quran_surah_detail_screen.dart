@@ -3199,7 +3199,7 @@ class _SurahHeaderBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final displayName = QuranService.displaySurahNameForFont(
+    final displayName = QuranService.formatSurahHeadingForFont(
       surahNumber,
       surahName,
     );

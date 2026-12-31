@@ -787,10 +787,11 @@ void main() {
       final headingTitle = tester.widget<Text>(
         find.descendant(
           of: find.byWidgetPredicate((w) => w is ScrollView),
-          matching: find.text('الفاتحة'),
+          matching: find.text('سورة الفاتحة'),
         ),
       );
       expect(headingTitle.style?.fontFamily, QuranService.surahNamesFontFamily);
+      expect(headingTitle.style?.letterSpacing, 0);
       expect(tester.takeException(), isNull);
     });
 

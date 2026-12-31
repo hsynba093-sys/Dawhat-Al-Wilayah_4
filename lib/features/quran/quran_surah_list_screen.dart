@@ -77,16 +77,7 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
       <String, ({List<QuranSurah> surahs, List<QuranAyahMatch> ayahs})>{};
   static const Duration _searchDebounceDelay = Duration(milliseconds: 180);
   static const int _maxSearchCacheEntries = 8;
-  static const String _surahNamesFontFamily = 'SurahNames';
   bool _isLoading = true;
-
-  static String _displaySurahNameForFont(QuranSurah surah) {
-    return switch (surah.number) {
-      82 => 'الإنفطار',
-      84 => 'الإنشقاق',
-      _ => surah.name,
-    };
-  }
 
   @override
   void initState() {
@@ -961,7 +952,10 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
                           fit: BoxFit.scaleDown,
                           alignment: Alignment.center,
                           child: Text(
-                            'سورة ${_displaySurahNameForFont(surah)}',
+                            QuranService.formatSurahHeadingForFont(
+                              surah.number,
+                              surah.name,
+                            ),
                             textDirection: TextDirection.rtl,
                             textAlign: TextAlign.center,
                             maxLines: 1,
@@ -970,7 +964,7 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
                                 .textTheme
                                 .titleMedium
                                 ?.copyWith(
-                                  fontFamily: _surahNamesFontFamily,
+                                  fontFamily: QuranService.surahNamesFontFamily,
                                   fontSize: 30,
                                   letterSpacing: 0,
                                   fontWeight: FontWeight.w400,

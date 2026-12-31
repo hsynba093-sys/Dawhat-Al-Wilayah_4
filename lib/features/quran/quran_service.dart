@@ -119,6 +119,11 @@ class QuranService {
     };
   }
 
+  /// ينسق عنوان السورة للعرض بخط SurahNames: "سورة <الاسم>" مع مراعاة رسم 82 و84.
+  static String formatSurahHeadingForFont(int surahNumber, String name) {
+    return 'سورة ${displaySurahNameForFont(surahNumber, name)}';
+  }
+
   /// يفصل البسملة المدمجة مع بداية الآية الأولى للعرض والنسخ فقط دون المساس بملفي القرآن.
   /// - الفاتحة (1): تبقى بسملتها آية 1.
   /// - التوبة (9): بلا بسملة.

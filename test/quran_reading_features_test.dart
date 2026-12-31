@@ -624,7 +624,9 @@ void main() {
 
         final headingFinder = find.descendant(
           of: scrollViewFinder,
-          matching: find.text(surah.name),
+          matching: find.text(
+            QuranService.formatSurahHeadingForFont(surah.number, surah.name),
+          ),
         );
         expect(
           headingFinder,
@@ -789,10 +791,13 @@ void main() {
       final tinHeading = tester.widget<Text>(
         find.descendant(
           of: find.byWidgetPredicate((w) => w is ScrollView),
-          matching: find.text(tin.name),
+          matching: find.text(
+            QuranService.formatSurahHeadingForFont(tin.number, tin.name),
+          ),
         ),
       );
       expect(tinHeading.style?.fontFamily, QuranService.surahNamesFontFamily);
+      expect(tinHeading.style?.letterSpacing, 0);
       final tinBasmala = tester.widget<Text>(
         find.text(QuranService.basmalaWithShaddaText),
       );
@@ -853,10 +858,13 @@ void main() {
       final qadrHeading = tester.widget<Text>(
         find.descendant(
           of: find.byWidgetPredicate((w) => w is ScrollView),
-          matching: find.text(qadr.name),
+          matching: find.text(
+            QuranService.formatSurahHeadingForFont(qadr.number, qadr.name),
+          ),
         ),
       );
       expect(qadrHeading.style?.fontFamily, QuranService.surahNamesFontFamily);
+      expect(qadrHeading.style?.letterSpacing, 0);
       final qadrBasmala = tester.widget<Text>(
         find.text(QuranService.basmalaWithShaddaText),
       );
