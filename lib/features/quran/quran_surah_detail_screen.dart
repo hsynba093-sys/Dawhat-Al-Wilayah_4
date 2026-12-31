@@ -98,14 +98,13 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
     with WidgetsBindingObserver {
   static const double _fontStep = 0.15;
   static const double _estimatedAyahExtent = 148.0;
-  static const double _estimatedPageExtent = 460.0;
   static const Duration _autoScrollTick = Duration(milliseconds: 32);
   static const Duration _minVisibleDwell = Duration(seconds: 5);
 
   late final QuranService _service;
   late final QuranReadingService _readingService;
   late final ScrollController _scrollController;
-  late final ScrollController _pageScrollController;
+  late ScrollController _pageScrollController;
   late final TextEditingController _searchController;
 
   Timer? _saveOffsetTimer;
@@ -152,6 +151,34 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
   bool _isAppResumed = true;
   bool _visibilityCheckScheduled = false;
   int? _activeTargetPage;
+  int _anchorPageIndex = 0;
+  int? _targetSurahNumber;
+  int _continuousViewEpoch = 0;
+  GlobalKey _centerSliverKey = GlobalKey();
+  GlobalKey _targetSurahHeadingKey = GlobalKey();
+  bool _isJumpingToTargetPage = false;
+  int _pageJumpAttempts = 0;
+  double _lastPageTrackerOffset = 0.0;
+  final Map<
+      int,
+      ({
+        List<QuranAyah> ayahs,
+        List<String> ayahRefs,
+        int? juzNum,
+        int? hizbNum,
+        bool hasObligatorySajda,
+        List<({int? headingSurahNumber, String? headingName, List<QuranAyah> ayahs})>
+            segments,
+      })> _pageDataCache = <int,
+      ({
+        List<QuranAyah> ayahs,
+        List<String> ayahRefs,
+        int? juzNum,
+        int? hizbNum,
+        bool hasObligatorySajda,
+        List<({int? headingSurahNumber, String? headingName, List<QuranAyah> ayahs})>
+            segments,
+      })>{};
   bool _statsFlushing = false;
 
   // وضع الحفظ: إخفاء الآيات وكشفها بالضغط مع عداد تكرار المراجعة
@@ -203,6 +230,10 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
       _targetAyahKey = GlobalKey();
     }
     _recomputeVisibleAyahs();
+    _prepareContinuousTarget(
+      targetPage: widget.initialPageNumber,
+      targetAyah: widget.initialAyahNumber,
+    );
     _scrollController = ScrollController()..addListener(_onScroll);
     _pageScrollController = ScrollController()..addListener(_onPageScroll);
     _loadInitialState();
@@ -544,6 +575,7 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
       _isFavorite = favSurahs.contains(_currentSurah.id);
       _prefs = resolvedPrefs;
       _ayahNotes = notes;
+      final prevDocAvailable = _cachedFullDocument.isAvailable;
       if (_allSurahs.isEmpty && doc.isAvailable) {
         _allSurahs = doc.surahs;
       }
@@ -551,6 +583,9 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
         _metadata = doc.metadata;
       }
       if (_allSurahs.isNotEmpty && _metadata.isAvailable) {
+        if (!prevDocAvailable) {
+          _pageDataCache.clear();
+        }
         _cachedFullDocument = QuranDocument(
           surahs: _allSurahs,
           totalAyahs: _allSurahs.fold<int>(0, (acc, s) => acc + s.ayahCount),
@@ -558,6 +593,10 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
           metadata: _metadata,
         );
       }
+      _prepareContinuousTarget(
+        targetPage: _activeTargetPage ?? widget.initialPageNumber,
+        targetAyah: _highlightedAyahNumber ?? widget.initialAyahNumber,
+      );
     });
 
     final startAyah = widget.initialAyahNumber ?? 1;
@@ -574,7 +613,7 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
     }
 
     if (_isContinuousMode) {
-      _scheduleJumpToCurrentPage();
+      _scheduleEnsureContinuousTargetVisible();
     } else if (widget.initialAyahNumber != null) {
       _scheduleJumpToAyah(widget.initialAyahNumber!);
     } else if (widget.initialScrollOffset > 0 && _normalizedQuery.isEmpty) {
@@ -597,28 +636,84 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
   ScrollController get _activeScrollController =>
       _isContinuousMode ? _pageScrollController : _scrollController;
 
-  void _scheduleJumpToCurrentPage() {
-    final targetPage = _activeTargetPage ??
-        _metadata.pageForAyah(
-          _currentSurah.number,
-          _highlightedAyahNumber ?? widget.initialAyahNumber ?? 1,
-        ) ??
-        1;
-    final pageIndex = _metadata.pageStarts
-        .indexWhere((p) => p.number == targetPage);
-    if (pageIndex <= 0) {
+  void _prepareContinuousTarget({
+    int? targetPage,
+    int? targetAyah,
+    bool reanchorController = false,
+  }) {
+    if (!_metadata.hasPages) {
       return;
     }
+    final effectiveAyah = targetAyah ?? 1;
+    final surahFirstPage = _metadata.pageForAyah(_currentSurah.number, 1);
+    final resolvedPage = targetPage ??
+        _metadata.pageForAyah(_currentSurah.number, effectiveAyah) ??
+        1;
+    final pageIndex =
+        _metadata.pageStarts.indexWhere((p) => p.number == resolvedPage);
+    final nextAnchorIndex = pageIndex >= 0 ? pageIndex : 0;
+    final shouldAlignHeading =
+        effectiveAyah <= 1 && (targetPage == null || targetPage == surahFirstPage);
+    final nextTargetSurah = shouldAlignHeading ? _currentSurah.number : null;
+
+    final anchorChanged = nextAnchorIndex != _anchorPageIndex;
+    _activeTargetPage = resolvedPage;
+    _anchorPageIndex = nextAnchorIndex;
+    _targetSurahNumber = nextTargetSurah;
+    if (reanchorController && (anchorChanged || shouldAlignHeading)) {
+      _continuousViewEpoch += 1;
+      _centerSliverKey = GlobalKey();
+      _targetSurahHeadingKey = GlobalKey();
+      _lastPageTrackerOffset = 0.0;
+      final oldController = _pageScrollController;
+      oldController.removeListener(_onPageScroll);
+      _pageScrollController = ScrollController()..addListener(_onPageScroll);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        oldController.dispose();
+      });
+    }
+  }
+
+  void _cancelPageJump() {
+    _isJumpingToTargetPage = false;
+    _pageJumpAttempts = 0;
+  }
+
+  void _scheduleEnsureContinuousTargetVisible() {
+    if (_targetSurahNumber == null) {
+      _cancelPageJump();
+      _scheduleVisibilityCheck();
+      return;
+    }
+    _isJumpingToTargetPage = true;
+    _pageJumpAttempts = 0;
+    _attemptEnsureContinuousTargetVisible();
+  }
+
+  void _attemptEnsureContinuousTargetVisible() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_pageScrollController.hasClients) {
+      if (!mounted || !_isJumpingToTargetPage || !_pageScrollController.hasClients) {
+        _cancelPageJump();
         return;
       }
-      final maxExtent = _pageScrollController.position.maxScrollExtent;
-      final totalPages = _metadata.pageStarts.length;
-      final estimate = totalPages > 1
-          ? ((pageIndex / totalPages) * maxExtent).clamp(0.0, maxExtent)
-          : (pageIndex * _estimatedPageExtent).clamp(0.0, maxExtent);
-      _pageScrollController.jumpTo(estimate);
+      final headingContext = _targetSurahHeadingKey.currentContext;
+      if (headingContext != null) {
+        Scrollable.ensureVisible(
+          headingContext,
+          alignment: 0.0,
+          duration: Duration.zero,
+        );
+        _cancelPageJump();
+        _scheduleVisibilityCheck();
+        return;
+      }
+      if (_pageJumpAttempts >= 4) {
+        _cancelPageJump();
+        _scheduleVisibilityCheck();
+        return;
+      }
+      _pageJumpAttempts += 1;
+      _attemptEnsureContinuousTargetVisible();
     });
   }
 
@@ -718,16 +813,40 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
       return;
     }
     _scheduleVisibilityCheck();
-    final maxExtent = _pageScrollController.position.maxScrollExtent;
-    if (maxExtent <= 0) {
+    if (_isJumpingToTargetPage) {
       return;
     }
-    final fraction = (_pageScrollController.offset / maxExtent).clamp(0.0, 1.0);
-    final idx = (fraction * (_metadata.pageStarts.length - 1))
-        .round()
-        .clamp(0, _metadata.pageStarts.length - 1);
-    final page = _metadata.pageStarts[idx];
-    _activeTargetPage = page.number;
+    final currentOffset = _pageScrollController.offset;
+    if ((currentOffset - _lastPageTrackerOffset).abs() < 48.0) {
+      return;
+    }
+    _lastPageTrackerOffset = currentOffset;
+    final viewportBox = _viewportBoxFor(_pageScrollController);
+    if (viewportBox == null || _mountedPageItems.isEmpty) {
+      return;
+    }
+    int? topPage;
+    double bestScore = double.infinity;
+    final viewportHeight = viewportBox.size.height;
+    for (final entry in _mountedPageItems.entries) {
+      final renderObj = entry.value.context.findRenderObject();
+      if (renderObj is! RenderBox || !renderObj.attached || !renderObj.hasSize) {
+        continue;
+      }
+      final top = renderObj.localToGlobal(Offset.zero, ancestor: viewportBox).dy;
+      final bottom = top + renderObj.size.height;
+      if (bottom <= 0) {
+        continue;
+      }
+      final score = top <= 0 ? -top : top + viewportHeight;
+      if (score < bestScore) {
+        bestScore = score;
+        topPage = entry.key;
+      }
+    }
+    if (topPage != null) {
+      _activeTargetPage = topPage;
+    }
   }
 
   void _startAutoScroll() {
@@ -789,18 +908,23 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
 
   Future<void> _updatePreferences(QuranReadingPreferences next) async {
     final prevMode = _prefs.mode;
-    setState(() => _prefs = next);
+    final enteringContinuous = next.mode != prevMode &&
+        next.mode == QuranReadingMode.continuousPages &&
+        _metadata.hasPages &&
+        _cachedFullDocument.isAvailable;
+    setState(() {
+      _prefs = next;
+      if (enteringContinuous) {
+        _prepareContinuousTarget(
+          targetAyah: _highlightedAyahNumber ?? widget.initialAyahNumber,
+        );
+      }
+    });
     await _readingService.savePreferences(next);
     if (next.mode != prevMode) {
       _stopAutoScroll();
-      if (next.mode == QuranReadingMode.continuousPages &&
-          _metadata.hasPages &&
-          _cachedFullDocument.isAvailable) {
-        _activeTargetPage = _metadata.pageForAyah(
-          _currentSurah.number,
-          _highlightedAyahNumber ?? widget.initialAyahNumber ?? 1,
-        );
-        _scheduleJumpToCurrentPage();
+      if (enteringContinuous) {
+        _scheduleEnsureContinuousTargetVisible();
       }
     }
   }
@@ -1066,6 +1190,13 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
       _highlightedAyahNumber = target;
       _activeTargetPage = targetPage;
       _targetAyahKey = GlobalKey();
+      if (_isContinuousMode) {
+        _prepareContinuousTarget(
+          targetPage: targetPage,
+          targetAyah: target,
+          reanchorController: true,
+        );
+      }
     });
     _scheduleVisibilityCheck();
     await _service.saveLastReadAyah(_currentSurah.number, target);
@@ -1075,7 +1206,7 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
       _scrollController.hasClients ? _scrollController.offset : 0.0,
     );
     if (_isContinuousMode) {
-      _scheduleJumpToCurrentPage();
+      _scheduleEnsureContinuousTargetVisible();
     } else {
       _scheduleJumpToAyah(target);
     }
@@ -1547,11 +1678,18 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
       _recomputeVisibleAyahs();
       _lastSavedOffset = restoredOffset;
       _hasSavedLastRead = true;
+      if (_isContinuousMode) {
+        _prepareContinuousTarget(
+          targetPage: nextPage,
+          targetAyah: restoredAyah,
+          reanchorController: true,
+        );
+      }
     });
     _cancelAllDwellTimers();
     _scheduleVisibilityCheck();
     if (_isContinuousMode) {
-      _scheduleJumpToCurrentPage();
+      _scheduleEnsureContinuousTargetVisible();
     } else if (restoredAyah != null && restoredAyah > 1) {
       _scheduleJumpToAyah(restoredAyah);
     } else if (_scrollController.hasClients) {
@@ -1639,9 +1777,11 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
   @override
   void dispose() {
     _isAppResumed = false;
+    _cancelPageJump();
     _cancelAllDwellTimers();
     _mountedPageItems.clear();
     _mountedAyahItems.clear();
+    _pageDataCache.clear();
     WidgetsBinding.instance.removeObserver(this);
     _stopAutoScroll(updateState: false);
     _setWakelock(false);
@@ -1673,6 +1813,227 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
     super.dispose();
   }
 
+  ({
+    List<QuranAyah> ayahs,
+    List<String> ayahRefs,
+    int? juzNum,
+    int? hizbNum,
+    bool hasObligatorySajda,
+    List<({int? headingSurahNumber, String? headingName, List<QuranAyah> ayahs})>
+        segments,
+  }) _getOrBuildPageData(int pageNumber) {
+    final cached = _pageDataCache[pageNumber];
+    if (cached != null) {
+      return cached;
+    }
+    final pageAyahs = _cachedFullDocument.ayahsOnPage(pageNumber);
+    if (pageAyahs.isEmpty) {
+      final empty = (
+        ayahs: const <QuranAyah>[],
+        ayahRefs: const <String>[],
+        juzNum: null,
+        hizbNum: null,
+        hasObligatorySajda: false,
+        segments: const <({
+          int? headingSurahNumber,
+          String? headingName,
+          List<QuranAyah> ayahs,
+        })>[],
+      );
+      _pageDataCache[pageNumber] = empty;
+      return empty;
+    }
+    final juzNum = _metadata.juzForAyah(
+      pageAyahs.first.surahNumber,
+      pageAyahs.first.ayahNumber,
+    );
+    final hizbNum = _metadata
+        .hizbForAyah(
+          pageAyahs.first.surahNumber,
+          pageAyahs.first.ayahNumber,
+        )
+        ?.hizb;
+    final hasObligatorySajda = pageAyahs.any(
+      (a) =>
+          _metadata.sajdaForAyah(a.surahNumber, a.ayahNumber)?.isObligatory ??
+          false,
+    );
+    final pageAyahRefs = pageAyahs.map((a) => a.refKey).toList(growable: false);
+    final segments = <({
+      int? headingSurahNumber,
+      String? headingName,
+      List<QuranAyah> ayahs,
+    })>[];
+    int? currentSurahNum;
+    int? pendingHeadingSurah;
+    String? pendingHeadingName;
+    final ayahBuffer = <QuranAyah>[];
+
+    void flushSegment() {
+      if (ayahBuffer.isEmpty) {
+        return;
+      }
+      segments.add((
+        headingSurahNumber: pendingHeadingSurah,
+        headingName: pendingHeadingName,
+        ayahs: List<QuranAyah>.unmodifiable(ayahBuffer),
+      ));
+      pendingHeadingSurah = null;
+      pendingHeadingName = null;
+      ayahBuffer.clear();
+    }
+
+    for (final ayah in pageAyahs) {
+      if (currentSurahNum != ayah.surahNumber) {
+        flushSegment();
+        currentSurahNum = ayah.surahNumber;
+        if (ayah.ayahNumber == 1) {
+          pendingHeadingSurah = ayah.surahNumber;
+          pendingHeadingName =
+              _cachedFullDocument.findByNumber(ayah.surahNumber)?.name ??
+                  QuranSurahNames.nameFor(ayah.surahNumber);
+        }
+      }
+      ayahBuffer.add(ayah);
+    }
+    flushSegment();
+
+    final data = (
+      ayahs: List<QuranAyah>.unmodifiable(pageAyahs),
+      ayahRefs: List<String>.unmodifiable(pageAyahRefs),
+      juzNum: juzNum,
+      hizbNum: hizbNum,
+      hasObligatorySajda: hasObligatorySajda,
+      segments: List<({
+        int? headingSurahNumber,
+        String? headingName,
+        List<QuranAyah> ayahs,
+      })>.unmodifiable(segments),
+    );
+    _pageDataCache[pageNumber] = data;
+    return data;
+  }
+
+  Widget _buildContinuousPageCard(
+    BuildContext themedContext,
+    AppStrings l10n,
+    AppPalette palette,
+    TextStyle? ayahStyle,
+    int pageNumber,
+  ) {
+    final data = _getOrBuildPageData(pageNumber);
+    if (data.ayahs.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final headerParts = <String>[
+      '${l10n.quranPageWord} $pageNumber',
+      if (data.juzNum != null) '${l10n.quranJuzLabel} ${data.juzNum}',
+      if (data.hizbNum != null) '${l10n.quranHizbLabel} ${data.hizbNum}',
+    ];
+    final hasObligatorySajda = data.hasObligatorySajda;
+    final onAyahTap = _memorizationMode ? _toggleRevealAyah : _editAyahNote;
+
+    return _VisibilityTrackedItem<int>(
+      key: ValueKey<int>(pageNumber),
+      itemId: pageNumber,
+      onMounted: (num, ctx) => _mountPageItem(num, ctx, data.ayahRefs),
+      onUnmounted: _unmountPageItem,
+      child: RepaintBoundary(
+        child: Container(
+          margin: const EdgeInsets.only(bottom: AppSpacing.md),
+          padding: const EdgeInsets.all(AppSpacing.lg),
+          decoration: BoxDecoration(
+            color: palette.surface,
+            borderRadius: BorderRadius.circular(AppRadii.md),
+            border: Border.all(
+              color: hasObligatorySajda ? palette.danger : palette.border,
+              width: hasObligatorySajda ? 1.5 : 1.0,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      headerParts.join(' • '),
+                      style: Theme.of(themedContext)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: palette.textSecondary),
+                    ),
+                  ),
+                  if (hasObligatorySajda)
+                    Text(
+                      l10n.quranSajdaObligatory,
+                      style: Theme.of(themedContext)
+                          .textTheme
+                          .labelSmall
+                          ?.copyWith(
+                            color: palette.danger,
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                ],
+              ),
+              const Divider(height: AppSpacing.md),
+              for (final segment in data.segments) ...[
+                if (segment.headingSurahNumber != null &&
+                    segment.headingName != null)
+                  Container(
+                    key: segment.headingSurahNumber == _targetSurahNumber
+                        ? _targetSurahHeadingKey
+                        : ValueKey<String>(
+                            'surah_heading_${segment.headingSurahNumber}',
+                          ),
+                    margin: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.md,
+                      vertical: AppSpacing.xs,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.primarySoft,
+                      borderRadius: BorderRadius.circular(AppRadii.sm),
+                    ),
+                    child: Text(
+                      segment.headingName!,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(themedContext)
+                          .textTheme
+                          .titleMedium
+                          ?.copyWith(color: palette.primary),
+                    ),
+                  ),
+                _ContinuousPageTextBlock(
+                  ayahs: segment.ayahs,
+                  metadata: _metadata,
+                  ayahNotes: _ayahNotes,
+                  palette: palette,
+                  ayahStyle: ayahStyle,
+                  memorizationMode: _memorizationMode,
+                  revealedAyahs: _revealedAyahs,
+                  onAyahTap: onAyahTap,
+                ),
+              ],
+              const SizedBox(height: AppSpacing.sm),
+              Align(
+                alignment: Alignment.center,
+                child: Text(
+                  '$pageNumber',
+                  style: Theme.of(themedContext)
+                      .textTheme
+                      .labelLarge
+                      ?.copyWith(color: palette.textSecondary),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildContinuousPagesView(
     BuildContext themedContext,
     AppStrings l10n,
@@ -1680,163 +2041,60 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
     TextStyle? ayahStyle,
   ) {
     final pages = _metadata.pageStarts;
-    return ListView.builder(
+    final anchor = _anchorPageIndex.clamp(0, pages.length - 1);
+    final beforeCount = anchor;
+    final afterCount = pages.length - anchor;
+
+    return CustomScrollView(
+      key: ValueKey<String>('continuous_${anchor}_$_continuousViewEpoch'),
       controller: _pageScrollController,
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.lg,
-        AppSpacing.md,
-        AppSpacing.lg,
-        AppSpacing.xl,
-      ),
-      itemCount: pages.length,
-      itemBuilder: (context, index) {
-        final pageStart = pages[index];
-        final pageAyahs = _cachedFullDocument.ayahsOnPage(pageStart.number);
-        if (pageAyahs.isEmpty) {
-          return const SizedBox.shrink();
-        }
-        final juzNum = _metadata.juzForAyah(
-          pageAyahs.first.surahNumber,
-          pageAyahs.first.ayahNumber,
-        );
-        final hizbInfo = _metadata.hizbForAyah(
-          pageAyahs.first.surahNumber,
-          pageAyahs.first.ayahNumber,
-        );
-        final hasObligatorySajda = pageAyahs.any(
-          (a) =>
-              _metadata.sajdaForAyah(a.surahNumber, a.ayahNumber)?.isObligatory ??
-              false,
-        );
-
-        final headerParts = <String>[
-          '${l10n.quranPageWord} ${pageStart.number}',
-          if (juzNum != null) '${l10n.quranJuzLabel} $juzNum',
-          if (hizbInfo != null) '${l10n.quranHizbLabel} ${hizbInfo.hizb}',
-        ];
-
-        final blocks = <Widget>[];
-        int? currentSurahNum;
-        final ayahBuffer = <QuranAyah>[];
-
-        void flushAyahBlock() {
-          if (ayahBuffer.isEmpty) {
-            return;
-          }
-          blocks.add(
-            _ContinuousPageTextBlock(
-              ayahs: List<QuranAyah>.from(ayahBuffer),
-              metadata: _metadata,
-              ayahNotes: _ayahNotes,
-              palette: palette,
-              ayahStyle: ayahStyle,
-              memorizationMode: _memorizationMode,
-              revealedAyahs: _revealedAyahs,
-              onAyahTap: _memorizationMode ? _toggleRevealAyah : _editAyahNote,
+      center: _centerSliverKey,
+      slivers: [
+        if (beforeCount > 0)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.md,
+              AppSpacing.lg,
+              0,
             ),
-          );
-          ayahBuffer.clear();
-        }
-
-        final pageAyahRefs =
-            pageAyahs.map((a) => a.refKey).toList(growable: false);
-        for (final ayah in pageAyahs) {
-          if (currentSurahNum != ayah.surahNumber) {
-            flushAyahBlock();
-            currentSurahNum = ayah.surahNumber;
-            if (ayah.ayahNumber == 1) {
-              final surahName =
-                  _cachedFullDocument.findByNumber(ayah.surahNumber)?.name ??
-                      QuranSurahNames.nameFor(ayah.surahNumber);
-              blocks.add(
-                Container(
-                  margin: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.md,
-                    vertical: AppSpacing.xs,
-                  ),
-                  decoration: BoxDecoration(
-                    color: palette.primarySoft,
-                    borderRadius: BorderRadius.circular(AppRadii.sm),
-                  ),
-                  child: Text(
-                    surahName,
-                    textAlign: TextAlign.center,
-                    style: Theme.of(themedContext)
-                        .textTheme
-                        .titleMedium
-                        ?.copyWith(color: palette.primary),
-                  ),
-                ),
-              );
-            }
-          }
-          ayahBuffer.add(ayah);
-        }
-        flushAyahBlock();
-
-        return _VisibilityTrackedItem<int>(
-          key: ValueKey<int>(pageStart.number),
-          itemId: pageStart.number,
-          onMounted: (pageNumber, ctx) =>
-              _mountPageItem(pageNumber, ctx, pageAyahRefs),
-          onUnmounted: _unmountPageItem,
-          child: Container(
-            margin: const EdgeInsets.only(bottom: AppSpacing.md),
-            padding: const EdgeInsets.all(AppSpacing.lg),
-            decoration: BoxDecoration(
-              color: palette.surface,
-              borderRadius: BorderRadius.circular(AppRadii.md),
-              border: Border.all(
-                color: hasObligatorySajda ? palette.danger : palette.border,
-                width: hasObligatorySajda ? 1.5 : 1.0,
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        headerParts.join(' • '),
-                        style: Theme.of(themedContext)
-                            .textTheme
-                            .bodySmall
-                            ?.copyWith(color: palette.textSecondary),
-                      ),
-                    ),
-                    if (hasObligatorySajda)
-                      Text(
-                        l10n.quranSajdaObligatory,
-                        style: Theme.of(themedContext)
-                            .textTheme
-                            .labelSmall
-                            ?.copyWith(
-                              color: palette.danger,
-                              fontWeight: FontWeight.w700,
-                            ),
-                      ),
-                  ],
-                ),
-                const Divider(height: AppSpacing.md),
-                ...blocks,
-                const SizedBox(height: AppSpacing.sm),
-                Align(
-                  alignment: Alignment.center,
-                  child: Text(
-                    '${pageStart.number}',
-                    style: Theme.of(themedContext)
-                        .textTheme
-                        .labelLarge
-                        ?.copyWith(color: palette.textSecondary),
-                  ),
-                ),
-              ],
+            sliver: SliverList.builder(
+              itemCount: beforeCount,
+              itemBuilder: (context, index) {
+                final pageStart = pages[anchor - 1 - index];
+                return _buildContinuousPageCard(
+                  themedContext,
+                  l10n,
+                  palette,
+                  ayahStyle,
+                  pageStart.number,
+                );
+              },
             ),
           ),
-        );
-      },
+        SliverPadding(
+          key: _centerSliverKey,
+          padding: EdgeInsets.fromLTRB(
+            AppSpacing.lg,
+            beforeCount == 0 ? AppSpacing.md : 0,
+            AppSpacing.lg,
+            AppSpacing.xl,
+          ),
+          sliver: SliverList.builder(
+            itemCount: afterCount,
+            itemBuilder: (context, index) {
+              final pageStart = pages[anchor + index];
+              return _buildContinuousPageCard(
+                themedContext,
+                l10n,
+                palette,
+                ayahStyle,
+                pageStart.number,
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 
@@ -2195,6 +2453,10 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
                       if (_autoScrollActive &&
                           notification.dragDetails != null) {
                         _stopAutoScroll();
+                      }
+                      if (_isJumpingToTargetPage &&
+                          notification.dragDetails != null) {
+                        _cancelPageJump();
                       }
                       return false;
                     },
@@ -2921,9 +3183,10 @@ class _ContinuousPageTextBlockState extends State<_ContinuousPageTextBlock> {
 
   void _rebuildRecognizers() {
     for (int i = 0; i < widget.ayahs.length; i++) {
-      void handleTap() => widget.onAyahTap(widget.ayahs[i]);
-      _recognizers.add(TapGestureRecognizer()..onTap = handleTap);
-      _recognizers.add(TapGestureRecognizer()..onTap = handleTap);
+      final ayah = widget.ayahs[i];
+      _recognizers.add(
+        TapGestureRecognizer()..onTap = () => widget.onAyahTap(ayah),
+      );
     }
   }
 
@@ -2957,7 +3220,7 @@ class _ContinuousPageTextBlockState extends State<_ContinuousPageTextBlock> {
       final hasNote = widget.ayahNotes.containsKey(ayah.refKey);
       final isHidden = widget.memorizationMode &&
           !widget.revealedAyahs.contains(ayah.refKey);
-      final baseIdx = i * 2;
+      final recognizer = _recognizers[i];
 
       spans.add(
         TextSpan(
@@ -2965,7 +3228,7 @@ class _ContinuousPageTextBlockState extends State<_ContinuousPageTextBlock> {
           semanticsLabel: isHidden
               ? '${l10n.quranAyahLabel} ${ayah.ayahNumber}، ${l10n.quranMemoTapToReveal}'
               : null,
-          recognizer: _recognizers[baseIdx],
+          recognizer: recognizer,
           style: ayahStyle?.copyWith(
             color: isHidden
                 ? palette.textSecondary
@@ -2976,7 +3239,7 @@ class _ContinuousPageTextBlockState extends State<_ContinuousPageTextBlock> {
       spans.add(
         TextSpan(
           text: hasNote ? ' ﴿${ayah.ayahNumber}•﴾ ' : ' ﴿${ayah.ayahNumber}﴾ ',
-          recognizer: _recognizers[baseIdx + 1],
+          recognizer: recognizer,
           style: ayahStyle?.copyWith(
             fontSize: (ayahStyle.fontSize ?? 20) * 0.8,
             color: isObligatory
@@ -2987,12 +3250,10 @@ class _ContinuousPageTextBlockState extends State<_ContinuousPageTextBlock> {
       );
     }
 
-    return SelectionArea(
-      child: Text.rich(
-        TextSpan(children: spans),
-        textAlign: TextAlign.justify,
-        textDirection: TextDirection.rtl,
-      ),
+    return Text.rich(
+      TextSpan(children: spans),
+      textAlign: TextAlign.justify,
+      textDirection: TextDirection.rtl,
     );
   }
 }

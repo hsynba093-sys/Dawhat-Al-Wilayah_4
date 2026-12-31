@@ -498,7 +498,7 @@ void main() {
       final ayahScrollable = tester.state<ScrollableState>(
         find
             .descendant(
-              of: find.byType(ListView),
+              of: find.byType(ScrollView),
               matching: find.byType(Scrollable),
             )
             .first,
@@ -539,7 +539,7 @@ void main() {
       final pageScrollable = tester.state<ScrollableState>(
         find
             .descendant(
-              of: find.byType(ListView),
+              of: find.byType(ScrollView),
               matching: find.byType(Scrollable),
             )
             .first,
@@ -584,6 +584,78 @@ void main() {
       expect(statsAfterDwell.ayahsReadOn(today), greaterThanOrEqualTo(7));
       expect(statsAfterDwell.completedSurahs, <int>{1});
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'في وضع الصفحات المتصلة: فتح السور 1 و2 و36 و114 يهبط مباشرة على عنوان السورة حتى لو وسط الصفحة',
+        (WidgetTester tester) async {
+      final doc = _loadRealQuranDocument();
+      final fakeService = _FakeQuranService(doc);
+      const readingService = QuranReadingService();
+      await readingService.savePreferences(
+        const QuranReadingPreferences(mode: QuranReadingMode.continuousPages),
+      );
+
+      for (final surahNumber in <int>[1, 2, 36, 114]) {
+        final surah = doc.findByNumber(surahNumber)!;
+        final expectedPage = doc.metadata.pageForAyah(surahNumber, 1)!;
+
+        await tester.pumpWidget(
+          _wrapRtl(
+            QuranSurahDetailScreen(
+              key: ValueKey<String>('continuous_open_$surahNumber'),
+              surah: surah,
+              initialFavorite: false,
+              allSurahs: doc.surahs,
+              metadata: doc.metadata,
+              service: fakeService,
+              readingService: readingService,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final scrollViewFinder = find.byType(ScrollView);
+        expect(scrollViewFinder, findsOneWidget);
+        final viewportBox =
+            tester.renderObject<RenderBox>(scrollViewFinder);
+        final viewportHeight = viewportBox.size.height;
+
+        final headingFinder = find.descendant(
+          of: scrollViewFinder,
+          matching: find.text(surah.name),
+        );
+        expect(
+          headingFinder,
+          findsOneWidget,
+          reason: 'عنوان سورة $surahNumber (صفحة $expectedPage) يجب أن يكون ظاهراً',
+        );
+
+        final headingBox = tester.renderObject<RenderBox>(headingFinder);
+        final top =
+            headingBox.localToGlobal(Offset.zero, ancestor: viewportBox).dy;
+        final bottom = top + headingBox.size.height;
+        expect(
+          top,
+          greaterThanOrEqualTo(-2.0),
+          reason: 'عنوان سورة $surahNumber مقصوص من الأعلى ($top)',
+        );
+        expect(
+          bottom,
+          lessThanOrEqualTo(viewportHeight + 2.0),
+          reason: 'عنوان سورة $surahNumber خارج الشاشة من الأسفل ($bottom)',
+        );
+        if (surahNumber != 114) {
+          expect(
+            top,
+            lessThan(viewportHeight * 0.4),
+            reason:
+                'عنوان سورة $surahNumber يجب أن يظهر قرب أعلى الشاشة (top=$top)',
+          );
+        }
+        expect(find.textContaining('صفحة $expectedPage'), findsWidgets);
+        expect(tester.takeException(), isNull);
+      }
     });
   });
 
