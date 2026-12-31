@@ -434,6 +434,10 @@ void main() {
       expect(pageHasNoteDot(), isFalse);
       expect((await readingService.loadNotes()).containsKey('1:1'), isFalse);
 
+      // البقاء على الصفحة 5 ثوانٍ على الأقل حتى تُحتسب فعلياً ضمن الإحصائيات
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+
       // إغلاق الشاشة لتفريغ إحصائيات الجلسة الأولى
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
@@ -460,6 +464,113 @@ void main() {
 
       final statsAfterSecond = await readingService.loadStats();
       expect(statsAfterSecond.ayahsReadOn(DateTime.now()), firstCount);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'لا تُحسب الصفحة أو الآية بمجرد البناء أو التمرير السريع قبل 5 ثوانٍ من الظهور الفعلي',
+        (WidgetTester tester) async {
+      final doc = _loadRealQuranDocument();
+      final fatiha = doc.findByNumber(1)!;
+      final baqarah = doc.findByNumber(2)!;
+      final fakeService = _FakeQuranService(doc);
+      const readingService = QuranReadingService();
+
+      // 1) وضع آية آية: بقاء أقل من 5 ثوانٍ مع تمرير سريع لا يحسب أي صفحة أو آية
+      await readingService.savePreferences(
+        const QuranReadingPreferences(mode: QuranReadingMode.ayahByAyah),
+      );
+      await tester.pumpWidget(
+        _wrapRtl(
+          QuranSurahDetailScreen(
+            surah: baqarah,
+            initialFavorite: false,
+            allSurahs: doc.surahs,
+            metadata: doc.metadata,
+            service: fakeService,
+            readingService: readingService,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 4));
+
+      final ayahScrollable =
+          tester.state<ScrollableState>(find.byType(Scrollable).first);
+      final ayahMax = ayahScrollable.position.maxScrollExtent;
+      for (final frac in <double>[0.15, 0.35, 0.6, 0.85, 1.0]) {
+        ayahScrollable.position.jumpTo(ayahMax * frac);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+
+      final statsAfterAyahFastScroll = await readingService.loadStats();
+      expect(statsAfterAyahFastScroll.totalPagesRead, 0);
+      expect(statsAfterAyahFastScroll.ayahsReadOn(DateTime.now()), 0);
+      expect(statsAfterAyahFastScroll.completedSurahs, isEmpty);
+
+      // 2) وضع الصفحات المتصلة: بقاء أقل من 5 ثوانٍ مع تمرير سريع لا يحسب شيئاً
+      await readingService.savePreferences(
+        const QuranReadingPreferences(mode: QuranReadingMode.continuousPages),
+      );
+      await tester.pumpWidget(
+        _wrapRtl(
+          QuranSurahDetailScreen(
+            surah: fatiha,
+            initialFavorite: false,
+            allSurahs: doc.surahs,
+            metadata: doc.metadata,
+            service: fakeService,
+            readingService: readingService,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 4));
+
+      final pageScrollable =
+          tester.state<ScrollableState>(find.byType(Scrollable).first);
+      final pageMax = pageScrollable.position.maxScrollExtent;
+      for (final frac in <double>[0.05, 0.12, 0.2, 0.3]) {
+        pageScrollable.position.jumpTo(pageMax * frac);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+
+      final statsAfterPageFastScroll = await readingService.loadStats();
+      expect(statsAfterPageFastScroll.totalPagesRead, 0);
+      expect(statsAfterPageFastScroll.ayahsReadOn(DateTime.now()), 0);
+      expect(statsAfterPageFastScroll.completedSurahs, isEmpty);
+
+      // 3) البقاء فعلياً 5 ثوانٍ على الصفحة الأولى يحتسبها وآياتها ويكمل الفاتحة فقط
+      await tester.pumpWidget(
+        _wrapRtl(
+          QuranSurahDetailScreen(
+            surah: fatiha,
+            initialFavorite: false,
+            allSurahs: doc.surahs,
+            metadata: doc.metadata,
+            service: fakeService,
+            readingService: readingService,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+
+      final statsAfterDwell = await readingService.loadStats();
+      final today = DateTime.now();
+      expect(statsAfterDwell.pagesReadOn(today), greaterThanOrEqualTo(1));
+      expect(statsAfterDwell.pagesReadOn(today), lessThanOrEqualTo(4));
+      expect(statsAfterDwell.ayahsReadOn(today), greaterThanOrEqualTo(7));
+      expect(statsAfterDwell.completedSurahs, <int>{1});
       expect(tester.takeException(), isNull);
     });
   });
