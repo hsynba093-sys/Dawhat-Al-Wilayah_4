@@ -937,6 +937,7 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
                                 ?.copyWith(
                                   fontFamily: _surahNamesFontFamily,
                                   fontSize: 30,
+                                  letterSpacing: 0,
                                   fontWeight: FontWeight.w400,
                                   height: 1.35,
                                   color: palette.textPrimary,
