@@ -521,7 +521,7 @@ void main() {
       );
       expect(
         QuranService.formatAyahForShare(surah, surah.ayahs.first),
-        'ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَـٰلَمِينَ\n(الفاتحة: 2)',
+        'ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَـٰلَمِينَ ﴿٢﴾\nالفاتحة',
       );
     });
 
@@ -674,8 +674,10 @@ void main() {
       await tester.tap(copyBtn);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
-      expect(copiedTexts.last, endsWith('\n(الفاتحة: 1)'));
-      expect(copiedTexts.last, startsWith(fatiha.ayahs.first.text));
+      expect(
+        copiedTexts.last,
+        '${fatiha.ayahs.first.text} ﴿١﴾\nالفاتحة',
+      );
 
       ScaffoldMessenger.of(tester.element(find.byType(Scaffold)))
           .clearSnackBars();
@@ -687,7 +689,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
       expect(sharedTexts.length, 1);
-      expect(sharedTexts.single, '${fatiha.ayahs.first.text}\n(الفاتحة: 1)');
+      expect(sharedTexts.single, '${fatiha.ayahs.first.text} ﴿١﴾\nالفاتحة');
 
       // إطفاء wakelock عند مغادرة التطبيق للخلفية وإعادته عند الرجوع (بتسلسل حالات Flutter الصحيح)
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -768,13 +770,27 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final ayahWidget = tester.widget<SelectableText>(
-        find.byType(SelectableText).first,
+      expect(find.byType(SelectableText), findsNothing);
+      final ayahWidget = tester.widget<Text>(
+        find.text('بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ'),
       );
       expect(ayahWidget.style?.fontFamily, QuranService.quranFontFamily);
 
-      final titleWidget = tester.widget<Text>(find.text('الفاتحة'));
-      expect(titleWidget.style?.fontFamily, isNot(QuranService.quranFontFamily));
+      final appBarTitle = tester.widget<Text>(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.text('الفاتحة'),
+        ),
+      );
+      expect(appBarTitle.style?.fontFamily, isNot(QuranService.quranFontFamily));
+
+      final headingTitle = tester.widget<Text>(
+        find.descendant(
+          of: find.byWidgetPredicate((w) => w is ScrollView),
+          matching: find.text('الفاتحة'),
+        ),
+      );
+      expect(headingTitle.style?.fontFamily, QuranService.surahNamesFontFamily);
       expect(tester.takeException(), isNull);
     });
 

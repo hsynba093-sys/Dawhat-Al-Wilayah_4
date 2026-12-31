@@ -167,8 +167,13 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
         int? juzNum,
         int? hizbNum,
         bool hasObligatorySajda,
-        List<({int? headingSurahNumber, String? headingName, List<QuranAyah> ayahs})>
-            segments,
+        List<({
+          int? headingSurahNumber,
+          String? headingName,
+          String? headingBasmala,
+          String? firstAyahDisplayText,
+          List<QuranAyah> ayahs,
+        })> segments,
       })> _pageDataCache = <int,
       ({
         List<QuranAyah> ayahs,
@@ -176,8 +181,13 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
         int? juzNum,
         int? hizbNum,
         bool hasObligatorySajda,
-        List<({int? headingSurahNumber, String? headingName, List<QuranAyah> ayahs})>
-            segments,
+        List<({
+          int? headingSurahNumber,
+          String? headingName,
+          String? headingBasmala,
+          String? firstAyahDisplayText,
+          List<QuranAyah> ayahs,
+        })> segments,
       })>{};
   bool _statsFlushing = false;
 
@@ -1110,14 +1120,7 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
   }
 
   Future<void> _copySurah() async {
-    final buffer = StringBuffer();
-    for (int i = 0; i < _currentSurah.ayahs.length; i++) {
-      if (i > 0) {
-        buffer.write('\n');
-      }
-      buffer.write(_currentSurah.ayahs[i].text);
-    }
-    await _copyText(buffer.toString());
+    await _copyText(QuranService.formatSurahForShare(_currentSurah));
   }
 
   Future<void> _showJumpToAyahDialog() async {
@@ -1819,8 +1822,13 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
     int? juzNum,
     int? hizbNum,
     bool hasObligatorySajda,
-    List<({int? headingSurahNumber, String? headingName, List<QuranAyah> ayahs})>
-        segments,
+    List<({
+      int? headingSurahNumber,
+      String? headingName,
+      String? headingBasmala,
+      String? firstAyahDisplayText,
+      List<QuranAyah> ayahs,
+    })> segments,
   }) _getOrBuildPageData(int pageNumber) {
     final cached = _pageDataCache[pageNumber];
     if (cached != null) {
@@ -1837,6 +1845,8 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
         segments: const <({
           int? headingSurahNumber,
           String? headingName,
+          String? headingBasmala,
+          String? firstAyahDisplayText,
           List<QuranAyah> ayahs,
         })>[],
       );
@@ -1862,11 +1872,15 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
     final segments = <({
       int? headingSurahNumber,
       String? headingName,
+      String? headingBasmala,
+      String? firstAyahDisplayText,
       List<QuranAyah> ayahs,
     })>[];
     int? currentSurahNum;
     int? pendingHeadingSurah;
     String? pendingHeadingName;
+    String? pendingHeadingBasmala;
+    String? pendingFirstAyahDisplayText;
     final ayahBuffer = <QuranAyah>[];
 
     void flushSegment() {
@@ -1876,10 +1890,14 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
       segments.add((
         headingSurahNumber: pendingHeadingSurah,
         headingName: pendingHeadingName,
+        headingBasmala: pendingHeadingBasmala,
+        firstAyahDisplayText: pendingFirstAyahDisplayText,
         ayahs: List<QuranAyah>.unmodifiable(ayahBuffer),
       ));
       pendingHeadingSurah = null;
       pendingHeadingName = null;
+      pendingHeadingBasmala = null;
+      pendingFirstAyahDisplayText = null;
       ayahBuffer.clear();
     }
 
@@ -1892,6 +1910,15 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
           pendingHeadingName =
               _cachedFullDocument.findByNumber(ayah.surahNumber)?.name ??
                   QuranSurahNames.nameFor(ayah.surahNumber);
+          final split = QuranService.splitLeadingBasmala(
+            ayah.surahNumber,
+            ayah.ayahNumber,
+            ayah.text,
+          );
+          if (split.basmala != null) {
+            pendingHeadingBasmala = split.basmala;
+            pendingFirstAyahDisplayText = split.text;
+          }
         }
       }
       ayahBuffer.add(ayah);
@@ -1907,6 +1934,8 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
       segments: List<({
         int? headingSurahNumber,
         String? headingName,
+        String? headingBasmala,
+        String? firstAyahDisplayText,
         List<QuranAyah> ayahs,
       })>.unmodifiable(segments),
     );
@@ -1981,32 +2010,21 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
               for (final segment in data.segments) ...[
                 if (segment.headingSurahNumber != null &&
                     segment.headingName != null)
-                  Container(
+                  _SurahHeaderBlock(
                     key: segment.headingSurahNumber == _targetSurahNumber
                         ? _targetSurahHeadingKey
                         : ValueKey<String>(
                             'surah_heading_${segment.headingSurahNumber}',
                           ),
-                    margin: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.md,
-                      vertical: AppSpacing.xs,
-                    ),
-                    decoration: BoxDecoration(
-                      color: palette.primarySoft,
-                      borderRadius: BorderRadius.circular(AppRadii.sm),
-                    ),
-                    child: Text(
-                      segment.headingName!,
-                      textAlign: TextAlign.center,
-                      style: Theme.of(themedContext)
-                          .textTheme
-                          .titleMedium
-                          ?.copyWith(color: palette.primary),
-                    ),
+                    surahNumber: segment.headingSurahNumber!,
+                    surahName: segment.headingName!,
+                    basmala: segment.headingBasmala,
+                    palette: palette,
+                    ayahStyle: ayahStyle,
                   ),
                 _ContinuousPageTextBlock(
                   ayahs: segment.ayahs,
+                  firstAyahDisplayText: segment.firstAyahDisplayText,
                   metadata: _metadata,
                   ayahNotes: _ayahNotes,
                   palette: palette,
@@ -2488,20 +2506,56 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
                                       ),
                                     ],
                                   )
-                                : ListView.builder(
-                                    controller: _scrollController,
-                                    padding: const EdgeInsets.fromLTRB(
-                                      AppSpacing.lg,
-                                      AppSpacing.md,
-                                      AppSpacing.lg,
-                                      AppSpacing.xl,
-                                    ),
-                                    itemCount: visibleAyahs.length,
-                                    itemBuilder: (context, index) {
-                                      final ayah = visibleAyahs[index];
-                                      final isTarget =
-                                          _highlightedAyahNumber ==
-                                              ayah.ayahNumber;
+                                : Builder(
+                                    builder: (listContext) {
+                                      final showSurahHeader =
+                                          _normalizedQuery.isEmpty &&
+                                              _currentSurah.ayahs.isNotEmpty;
+                                      final headerOffset =
+                                          showSurahHeader ? 1 : 0;
+                                      final firstSplit = showSurahHeader
+                                          ? QuranService.splitLeadingBasmala(
+                                              _currentSurah.number,
+                                              _currentSurah
+                                                  .ayahs.first.ayahNumber,
+                                              _currentSurah.ayahs.first.text,
+                                            )
+                                          : null;
+                                      return ListView.builder(
+                                        controller: _scrollController,
+                                        padding: const EdgeInsets.fromLTRB(
+                                          AppSpacing.lg,
+                                          AppSpacing.md,
+                                          AppSpacing.lg,
+                                          AppSpacing.xl,
+                                        ),
+                                        itemCount:
+                                            visibleAyahs.length + headerOffset,
+                                        itemBuilder: (context, rawIndex) {
+                                          if (showSurahHeader &&
+                                              rawIndex == 0) {
+                                            return _SurahHeaderBlock(
+                                              key: ValueKey<String>(
+                                                'ayah_surah_heading_${_currentSurah.number}',
+                                              ),
+                                              surahNumber: _currentSurah.number,
+                                              surahName: _currentSurah.name,
+                                              basmala: firstSplit?.basmala,
+                                              palette: palette,
+                                              ayahStyle: ayahStyle,
+                                            );
+                                          }
+                                          final index = rawIndex - headerOffset;
+                                          final ayah = visibleAyahs[index];
+                                          final displayAyahText =
+                                              QuranService.splitLeadingBasmala(
+                                            ayah.surahNumber,
+                                            ayah.ayahNumber,
+                                            ayah.text,
+                                          ).text;
+                                          final isTarget =
+                                              _highlightedAyahNumber ==
+                                                  ayah.ayahNumber;
                                       final isBookmarked =
                                           _bookmarkedAyahs.contains(ayah.refKey);
                                       final noteText = _ayahNotes[ayah.refKey];
@@ -2968,9 +3022,9 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
                                                      _toggleRevealAyah(ayah),
                                                  child: Semantics(
                                                    label:
-                                                       '${l10n.quranAyahLabel} ${ayah.ayahNumber}: ${ayah.text}',
+                                                       '${l10n.quranAyahLabel} ${ayah.ayahNumber}: $displayAyahText',
                                                    child: Text(
-                                                     ayah.text,
+                                                     displayAyahText,
                                                      style: ayahStyle,
                                                    ),
                                                  ),
@@ -2978,19 +3032,19 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
                                              else
                                                Semantics(
                                                  label:
-                                                     '${l10n.quranAyahLabel} ${ayah.ayahNumber}: ${ayah.text}',
+                                                     '${l10n.quranAyahLabel} ${ayah.ayahNumber}: $displayAyahText',
                                                  child: _normalizedQuery
                                                          .isNotEmpty
                                                      ? HighlightedQuranText(
-                                                         text: ayah.text,
+                                                         text: displayAyahText,
                                                          query:
                                                              _searchController
                                                                  .text,
-                                                         selectable: true,
+                                                         selectable: false,
                                                          style: ayahStyle,
                                                        )
-                                                     : SelectableText(
-                                                         ayah.text,
+                                                     : Text(
+                                                         displayAyahText,
                                                          style: ayahStyle,
                                                        ),
                                                ),
@@ -3047,6 +3101,8 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
                                         ),
                                       ),
                                     );
+                                        },
+                                      );
                                     },
                                   ),
                       ),
@@ -3123,11 +3179,90 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
   }
 }
 
+/// عنوان السورة بخط SurahNames وتحته البسملة بسطر منفرد متمركز عند وجودها
+/// (لغير الفاتحة حيث البسملة هي الآية 1، والتوبة حيث لا بسملة).
+class _SurahHeaderBlock extends StatelessWidget {
+  const _SurahHeaderBlock({
+    super.key,
+    required this.surahNumber,
+    required this.surahName,
+    this.basmala,
+    required this.palette,
+    this.ayahStyle,
+  });
+
+  final int surahNumber;
+  final String surahName;
+  final String? basmala;
+  final AppPalette palette;
+  final TextStyle? ayahStyle;
+
+  @override
+  Widget build(BuildContext context) {
+    final displayName = QuranService.displaySurahNameForFont(
+      surahNumber,
+      surahName,
+    );
+    final basmalaStyle = (ayahStyle ?? Theme.of(context).textTheme.bodyLarge)
+        ?.copyWith(
+      fontFamily: QuranService.quranFontFamily,
+      fontSize: ((ayahStyle?.fontSize ?? 20.0) * 0.92),
+      color: palette.textPrimary,
+    );
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.xs,
+      ),
+      decoration: BoxDecoration(
+        color: palette.primarySoft,
+        borderRadius: BorderRadius.circular(AppRadii.sm),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.center,
+            child: Text(
+              displayName,
+              textDirection: TextDirection.rtl,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              softWrap: false,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontFamily: QuranService.surahNamesFontFamily,
+                    fontSize: 30,
+                    letterSpacing: 0,
+                    fontWeight: FontWeight.w400,
+                    height: 1.35,
+                    color: palette.primary,
+                  ),
+            ),
+          ),
+          if (basmala != null && basmala!.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              basmala!,
+              textDirection: TextDirection.rtl,
+              textAlign: TextAlign.center,
+              style: basmalaStyle,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 /// كتلة نص متصلة لصفحة المصحف تربط كل آية وعلامتها بمستقبل نقر لفتح
 /// نافذة الملاحظة الشخصية نفسها مع التخلص الآمن من جميع المستقبلات عند الإغلاق.
 class _ContinuousPageTextBlock extends StatefulWidget {
   const _ContinuousPageTextBlock({
     required this.ayahs,
+    this.firstAyahDisplayText,
     required this.metadata,
     required this.ayahNotes,
     required this.palette,
@@ -3138,6 +3273,7 @@ class _ContinuousPageTextBlock extends StatefulWidget {
   });
 
   final List<QuranAyah> ayahs;
+  final String? firstAyahDisplayText;
   final QuranMetadata metadata;
   final Map<String, String> ayahNotes;
   final AppPalette palette;
@@ -3222,9 +3358,14 @@ class _ContinuousPageTextBlockState extends State<_ContinuousPageTextBlock> {
           !widget.revealedAyahs.contains(ayah.refKey);
       final recognizer = _recognizers[i];
 
+      final displayText =
+          (i == 0 && widget.firstAyahDisplayText != null)
+              ? widget.firstAyahDisplayText!
+              : ayah.text;
+
       spans.add(
         TextSpan(
-          text: isHidden ? '••••••••••' : ayah.text,
+          text: isHidden ? '••••••••••' : displayText,
           semanticsLabel: isHidden
               ? '${l10n.quranAyahLabel} ${ayah.ayahNumber}، ${l10n.quranMemoTapToReveal}'
               : null,

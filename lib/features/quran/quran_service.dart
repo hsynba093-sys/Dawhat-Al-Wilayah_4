@@ -20,6 +20,10 @@ class QuranService {
   static const String metadataAssetPath = QuranMetadata.assetPath;
   static const String tanzilUrl = 'https://tanzil.net';
   static const String quranFontFamily = 'AmiriQuran';
+  static const String surahNamesFontFamily = 'SurahNames';
+  static const String basmalaText = 'بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ';
+  static const String basmalaWithShaddaText =
+      'بِّسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ';
   static const int _isolateThresholdChars = 50000;
 
   // بادئة reader_ تضمن شمولها تلقائياً في النسخ الاحتياطي والاستعادة.
@@ -91,9 +95,82 @@ class QuranService {
     return null;
   }
 
-  /// ينسق الآية للنسخ والمشاركة مع اسم السورة ورقم الآية دون أي تعديل على نص الآية الأصلي.
+  /// يحوّل الرقم الصحيح إلى أرقام عربية مشرقية (٠١٢٣٤٥٦٧٨٩).
+  static String toArabicDigits(int value) {
+    const arabicIndic = '٠١٢٣٤٥٦٧٨٩';
+    final raw = value.toString();
+    final buffer = StringBuffer();
+    for (final code in raw.codeUnits) {
+      if (code >= 0x30 && code <= 0x39) {
+        buffer.write(arabicIndic[code - 0x30]);
+      } else {
+        buffer.writeCharCode(code);
+      }
+    }
+    return buffer.toString();
+  }
+
+  /// يعيد اسم السورة المناسب للعرض بخط SurahNames فقط دون تغيير البيانات أو البحث.
+  static String displaySurahNameForFont(int surahNumber, String name) {
+    return switch (surahNumber) {
+      82 => 'الإنفطار',
+      84 => 'الإنشقاق',
+      _ => name,
+    };
+  }
+
+  /// يفصل البسملة المدمجة مع بداية الآية الأولى للعرض والنسخ فقط دون المساس بملفي القرآن.
+  /// - الفاتحة (1): تبقى بسملتها آية 1.
+  /// - التوبة (9): بلا بسملة.
+  /// - السورتان (95 و97): يراعي الشدة على الباء في رسم الملف.
+  static ({String? basmala, String text}) splitLeadingBasmala(
+    int surahNumber,
+    int ayahNumber,
+    String ayahText,
+  ) {
+    if (ayahNumber != 1 || surahNumber == 1 || surahNumber == 9) {
+      return (basmala: null, text: ayahText);
+    }
+    for (final prefix in const <String>[basmalaText, basmalaWithShaddaText]) {
+      final withSpace = '$prefix ';
+      if (ayahText.startsWith(withSpace) && ayahText.length > withSpace.length) {
+        return (
+          basmala: prefix,
+          text: ayahText.substring(withSpace.length),
+        );
+      }
+    }
+    return (basmala: null, text: ayahText);
+  }
+
+  /// ينسق الآية للنسخ والمشاركة: نص الآية مع رقمها بين ﴿ ﴾ بالأرقام العربية ثم اسم السورة،
+  /// مع فصل البسملة المدمجة من الآية الأولى لغير الفاتحة والتوبة.
   static String formatAyahForShare(QuranSurah surah, QuranAyah ayah) {
-    return '${ayah.text}\n(${surah.name}: ${ayah.ayahNumber})';
+    final body = splitLeadingBasmala(
+      ayah.surahNumber,
+      ayah.ayahNumber,
+      ayah.text,
+    ).text;
+    return '$body ﴿${toArabicDigits(ayah.ayahNumber)}﴾\n${surah.name}';
+  }
+
+  /// ينسق السورة كاملة للنسخ: اسم السورة أولاً، ثم البسملة بسطر وحدها (لغير الفاتحة والتوبة)،
+  /// ثم الآيات بأرقامها بين ﴿ ﴾ بالأرقام العربية.
+  static String formatSurahForShare(QuranSurah surah) {
+    final buffer = StringBuffer(surah.name);
+    for (int i = 0; i < surah.ayahs.length; i++) {
+      final ayah = surah.ayahs[i];
+      final split = splitLeadingBasmala(
+        ayah.surahNumber,
+        ayah.ayahNumber,
+        ayah.text,
+      );
+      if (i == 0 && split.basmala != null) {
+        buffer.write('\n${split.basmala}');
+      }
+      buffer.write('\n${split.text} ﴿${toArabicDigits(ayah.ayahNumber)}﴾');
+    }
+    return buffer.toString();
   }
 
   final ReaderService readerService;

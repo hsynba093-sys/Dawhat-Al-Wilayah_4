@@ -19,6 +19,7 @@ import 'package:dawhat_alwilayah/features/quran/quran_wird_stats_screen.dart';
 import 'package:dawhat_alwilayah/l10n/app_localizations.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -656,6 +657,218 @@ void main() {
         expect(find.textContaining('صفحة $expectedPage'), findsWidgets);
         expect(tester.takeException(), isNull);
       }
+    });
+
+    test('فصل البسملة وتنسيق نسخ الآية والسورة بالأرقام العربية (1 و2 و9 و95 و97)', () {
+      final doc = _loadRealQuranDocument();
+
+      // الفاتحة (1): البسملة تبقى آية 1 ولا تتكرر
+      final fatiha = doc.findByNumber(1)!;
+      final fatihaCopy = QuranService.formatSurahForShare(fatiha);
+      final fatihaLines = fatihaCopy.split('\n');
+      expect(fatihaLines.first, 'الفاتحة');
+      expect(fatihaLines[1], '${QuranService.basmalaText} ﴿١﴾');
+      expect(fatihaLines[2], endsWith(' ﴿٢﴾'));
+      expect(
+        QuranService.formatAyahForShare(fatiha, fatiha.ayahs.first),
+        '${QuranService.basmalaText} ﴿١﴾\nالفاتحة',
+      );
+
+      // البقرة (2): البسملة منفصلة في سطر وحدها
+      final baqarah = doc.findByNumber(2)!;
+      final baqarahSplit = QuranService.splitLeadingBasmala(
+        2,
+        1,
+        baqarah.ayahs.first.text,
+      );
+      expect(baqarahSplit.basmala, QuranService.basmalaText);
+      expect(baqarahSplit.text, 'الٓمٓ');
+      expect(
+        QuranService.formatAyahForShare(baqarah, baqarah.ayahs.first),
+        'الٓمٓ ﴿١﴾\nالبقرة',
+      );
+      final baqarahLines = QuranService.formatSurahForShare(baqarah).split('\n');
+      expect(baqarahLines[0], 'البقرة');
+      expect(baqarahLines[1], QuranService.basmalaText);
+      expect(baqarahLines[2], 'الٓمٓ ﴿١﴾');
+
+      // التوبة (9): بلا بسملة
+      final tawbah = doc.findByNumber(9)!;
+      final tawbahSplit = QuranService.splitLeadingBasmala(
+        9,
+        1,
+        tawbah.ayahs.first.text,
+      );
+      expect(tawbahSplit.basmala, isNull);
+      expect(tawbahSplit.text, tawbah.ayahs.first.text);
+      final tawbahLines = QuranService.formatSurahForShare(tawbah).split('\n');
+      expect(tawbahLines[0], 'التوبة');
+      expect(tawbahLines[1], '${tawbah.ayahs.first.text} ﴿١﴾');
+
+      // التين (95) والقدر (97): مراعاة الشدة على الباء في رسم التنزيل
+      for (final num in <int>[95, 97]) {
+        final surah = doc.findByNumber(num)!;
+        final split = QuranService.splitLeadingBasmala(
+          num,
+          1,
+          surah.ayahs.first.text,
+        );
+        expect(split.basmala, QuranService.basmalaWithShaddaText);
+        expect(split.text, isNot(contains(QuranService.basmalaWithShaddaText)));
+        expect(split.text.isNotEmpty, isTrue);
+        final lines = QuranService.formatSurahForShare(surah).split('\n');
+        expect(lines[0], surah.name);
+        expect(lines[1], QuranService.basmalaWithShaddaText);
+        expect(lines[2], '${split.text} ﴿١﴾');
+        expect(
+          QuranService.formatAyahForShare(surah, surah.ayahs.first),
+          '${split.text} ﴿١﴾\n${surah.name}',
+        );
+      }
+
+      // الأرقام العربية
+      expect(QuranService.toArabicDigits(255), '٢٥٥');
+      expect(
+        QuranService.formatAyahForShare(baqarah, baqarah.ayahs[254]),
+        '${baqarah.ayahs[254].text} ﴿٢٥٥﴾\nالبقرة',
+      );
+    });
+
+    testWidgets(
+        'وضعا القراءة: لا تحديد ولا نسخ بالضغط المطول، وعنوان SurahNames والبسملة المتمركزة',
+        (WidgetTester tester) async {
+      final doc = _loadRealQuranDocument();
+      final fakeService = _FakeQuranService(doc);
+      const readingService = QuranReadingService();
+      final copiedTexts = <String>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (MethodCall call) async {
+          if (call.method == 'Clipboard.setData') {
+            final args = call.arguments as Map<dynamic, dynamic>;
+            copiedTexts.add(args['text'] as String);
+          }
+          return null;
+        },
+      );
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      final tin = doc.findByNumber(95)!;
+      final tinSplit = QuranService.splitLeadingBasmala(
+        95,
+        1,
+        tin.ayahs.first.text,
+      );
+      final tawbah = doc.findByNumber(9)!;
+
+      // 1) وضع آية آية - سورة التين (95)
+      await readingService.savePreferences(
+        const QuranReadingPreferences(mode: QuranReadingMode.ayahByAyah),
+      );
+      await tester.pumpWidget(
+        _wrapRtl(
+          QuranSurahDetailScreen(
+            key: const ValueKey<String>('ayah_mode_tin'),
+            surah: tin,
+            initialFavorite: false,
+            allSurahs: doc.surahs,
+            metadata: doc.metadata,
+            service: fakeService,
+            readingService: readingService,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SelectableText), findsNothing);
+      expect(find.byType(SelectionArea), findsNothing);
+      final tinHeading = tester.widget<Text>(
+        find.descendant(
+          of: find.byWidgetPredicate((w) => w is ScrollView),
+          matching: find.text(tin.name),
+        ),
+      );
+      expect(tinHeading.style?.fontFamily, QuranService.surahNamesFontFamily);
+      final tinBasmala = tester.widget<Text>(
+        find.text(QuranService.basmalaWithShaddaText),
+      );
+      expect(tinBasmala.textAlign, TextAlign.center);
+      expect(find.text(tinSplit.text), findsOneWidget);
+
+      // الضغط المطول على الآية لا يحدد ولا ينسخ
+      await tester.longPress(find.text(tinSplit.text));
+      await tester.pumpAndSettle();
+      expect(copiedTexts, isEmpty);
+
+      // النسخ من زر نسخ السورة فقط
+      await tester.tap(find.byTooltip('نسخ'));
+      await tester.pumpAndSettle();
+      expect(copiedTexts.single, QuranService.formatSurahForShare(tin));
+
+      // 2) وضع آية آية - سورة التوبة (9) بلا بسملة
+      await tester.pumpWidget(
+        _wrapRtl(
+          QuranSurahDetailScreen(
+            key: const ValueKey<String>('ayah_mode_tawbah'),
+            surah: tawbah,
+            initialFavorite: false,
+            allSurahs: doc.surahs,
+            metadata: doc.metadata,
+            service: fakeService,
+            readingService: readingService,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(QuranService.basmalaText), findsNothing);
+      expect(find.text(QuranService.basmalaWithShaddaText), findsNothing);
+
+      // 3) وضع الصفحات المتصلة - سورة القدر (97)
+      final qadr = doc.findByNumber(97)!;
+      copiedTexts.clear();
+      await readingService.savePreferences(
+        const QuranReadingPreferences(mode: QuranReadingMode.continuousPages),
+      );
+      await tester.pumpWidget(
+        _wrapRtl(
+          QuranSurahDetailScreen(
+            key: const ValueKey<String>('cont_mode_qadr'),
+            surah: qadr,
+            initialFavorite: false,
+            allSurahs: doc.surahs,
+            metadata: doc.metadata,
+            service: fakeService,
+            readingService: readingService,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SelectableText), findsNothing);
+      expect(find.byType(SelectionArea), findsNothing);
+      final qadrHeading = tester.widget<Text>(
+        find.descendant(
+          of: find.byWidgetPredicate((w) => w is ScrollView),
+          matching: find.text(qadr.name),
+        ),
+      );
+      expect(qadrHeading.style?.fontFamily, QuranService.surahNamesFontFamily);
+      final qadrBasmala = tester.widget<Text>(
+        find.text(QuranService.basmalaWithShaddaText),
+      );
+      expect(qadrBasmala.textAlign, TextAlign.center);
+
+      // الضغط المطول على نص الصفحات المتصلة لا ينسخ
+      await tester.longPress(
+        find.byWidgetPredicate((w) => w is Text && w.textSpan != null).first,
+      );
+      await tester.pumpAndSettle();
+      expect(copiedTexts, isEmpty);
+      expect(tester.takeException(), isNull);
     });
   });
 
