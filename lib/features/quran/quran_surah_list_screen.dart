@@ -704,39 +704,57 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
     await _service.saveAyahBookmarks(_bookmarkedAyahs);
   }
 
-  String _formatSurahSubtitle(AppStrings l10n, QuranSurah surah) {
-    final parts = <String>[
-      '${surah.ayahCount} ${l10n.quranAyahCountLabel}',
-    ];
-    final rev = _document.metadata.revelationTypeFor(surah.number);
-    if (rev == RevelationType.meccan) {
-      parts.add(l10n.quranMakki);
-    } else if (rev == RevelationType.medinan) {
-      parts.add(l10n.quranMadani);
-    }
+  String? _formatSurahJuzLine(AppStrings l10n, QuranSurah surah, bool isArabic) {
     final range = _document.metadata.juzRangeForSurah(
       surah.number,
       surah.ayahCount,
     );
-    if (range != null) {
-      parts.add(
-        range.start == range.end
-            ? '${l10n.quranJuzLabel} ${range.start}'
-            : '${l10n.quranJuzLabel} ${range.start}–${range.end}',
-      );
+    if (range == null) {
+      return null;
     }
-    final pages = _document.metadata.pageRangeForSurah(
-      surah.number,
-      surah.ayahCount,
-    );
-    if (pages != null) {
-      parts.add(
-        pages.start == pages.end
-            ? '${l10n.quranPageLabel} ${pages.start}'
-            : '${l10n.quranPageLabel} ${pages.start}–${pages.end}',
-      );
+    final prefix = isArabic ? 'جزء' : l10n.quranJuzLabel;
+    return range.start == range.end
+        ? '$prefix ${range.start}'
+        : '$prefix ${range.start}–${range.end}';
+  }
+
+  String _formatSurahAyahCountLine(
+    AppStrings l10n,
+    int ayahCount,
+    bool isArabic,
+  ) {
+    if (isArabic) {
+      final unit = (ayahCount >= 3 && ayahCount <= 10) ? 'آيات' : 'آية';
+      return '$ayahCount $unit';
     }
-    return parts.join(' • ');
+    return ayahCount == 1
+        ? '1 ${l10n.quranAyahLabel.toLowerCase()}'
+        : '$ayahCount ${l10n.quranAyahCountLabel}';
+  }
+
+  String? _formatSurahRevelationLine(AppStrings l10n, QuranSurah surah) {
+    final rev = _document.metadata.revelationTypeFor(surah.number);
+    if (rev == RevelationType.meccan) {
+      return l10n.quranMakki;
+    }
+    if (rev == RevelationType.medinan) {
+      return l10n.quranMadani;
+    }
+    return null;
+  }
+
+  String _formatSurahSubtitle(
+    AppStrings l10n,
+    QuranSurah surah,
+    bool isArabic,
+  ) {
+    final juzLine = _formatSurahJuzLine(l10n, surah, isArabic);
+    final revLine = _formatSurahRevelationLine(l10n, surah);
+    return <String>[
+      if (juzLine != null) juzLine,
+      _formatSurahAyahCountLine(l10n, surah.ayahCount, isArabic),
+      if (revLine != null) revLine,
+    ].join(' • ');
   }
 
   @override
@@ -764,29 +782,6 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
           ),
         ),
       ],
-    );
-  }
-
-  Widget _buildMetadataNote(AppStrings l10n, AppPalette palette) {
-    return Container(
-      margin: const EdgeInsets.fromLTRB(
-        AppSpacing.lg,
-        AppSpacing.xs,
-        AppSpacing.lg,
-        AppSpacing.sm,
-      ),
-      padding: const EdgeInsets.all(AppSpacing.md),
-      decoration: BoxDecoration(
-        color: palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(AppRadii.sm),
-        border: Border.all(color: palette.border),
-      ),
-      child: Text(
-        l10n.quranMetadataMissing,
-        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: palette.textSecondary,
-            ),
-      ),
     );
   }
 
@@ -869,6 +864,7 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
     bool showFolderAction = false,
   }) {
     final isFav = _favoriteSurahs.contains(surah.id);
+    final isArabic = Localizations.localeOf(context).languageCode == 'ar';
     final savedPos = _surahPositions[surah.number];
     final savedLast = _lastRead;
     final savedOffset = savedPos?.scrollOffset ??
@@ -880,9 +876,18 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
             ? _lastReadAyah!.ayahNumber
             : null);
 
+    final tname = _document.metadata.surahTranslitNameFor(surah.number);
+    final juzLine = _formatSurahJuzLine(l10n, surah, isArabic);
+    final ayahLine = _formatSurahAyahCountLine(l10n, surah.ayahCount, isArabic);
+    final revLine = _formatSurahRevelationLine(l10n, surah);
+    final infoStyle = Theme.of(context).textTheme.bodySmall?.copyWith(
+          color: palette.textSecondary,
+          height: 1.25,
+        );
+
     return Semantics(
       button: true,
-      label: '${surah.name}، ${_formatSurahSubtitle(l10n, surah)}',
+      label: '${surah.name}، ${_formatSurahSubtitle(l10n, surah, isArabic)}',
       child: Material(
         color: palette.surface,
         borderRadius: BorderRadius.circular(AppRadii.md),
@@ -894,41 +899,71 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
             initialAyahNumber: savedAyah,
           ),
           child: Container(
-            padding: const EdgeInsets.all(AppSpacing.md),
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.md,
+              vertical: AppSpacing.sm,
+            ),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(AppRadii.md),
               border: Border.all(color: palette.border),
             ),
-            child: Row(
-              children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: palette.primarySoft,
-                    borderRadius: BorderRadius.circular(AppRadii.sm),
-                  ),
-                  child: Text(
-                    '${surah.number}',
-                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                          color: palette.primary,
-                        ),
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+            child: Directionality(
+              textDirection: TextDirection.rtl,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Stack(
+                    clipBehavior: Clip.none,
                     children: [
-                      Align(
-                        alignment: AlignmentDirectional.centerStart,
+                      Container(
+                        width: 36,
+                        height: 36,
+                        padding: const EdgeInsets.symmetric(horizontal: 3),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: palette.primarySoft,
+                          borderRadius: BorderRadius.circular(AppRadii.sm),
+                        ),
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
-                          alignment: AlignmentDirectional.centerStart,
+                          child: Text(
+                            '${surah.number}',
+                            maxLines: 1,
+                            softWrap: false,
+                            style: Theme.of(context)
+                                .textTheme
+                                .labelLarge
+                                ?.copyWith(
+                                  color: palette.primary,
+                                ),
+                          ),
+                        ),
+                      ),
+                      if (isFav)
+                        PositionedDirectional(
+                          top: -5,
+                          end: -5,
+                          child: Icon(
+                            Icons.bookmark_rounded,
+                            color: palette.accent,
+                            size: 16,
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.center,
                           child: Text(
                             'سورة ${_displaySurahNameForFont(surah)}',
                             textDirection: TextDirection.rtl,
+                            textAlign: TextAlign.center,
                             maxLines: 1,
                             softWrap: false,
                             style: Theme.of(context)
@@ -944,48 +979,79 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
                                 ),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _formatSurahSubtitle(l10n, surah),
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              color: palette.textSecondary,
+                        if (tname != null && tname.isNotEmpty)
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.center,
+                            child: Text(
+                              tname,
+                              textDirection: TextDirection.ltr,
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              softWrap: false,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(
+                                    fontSize: 11.5,
+                                    height: 1.15,
+                                    color: palette.textSecondary,
+                                  ),
                             ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 84),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          if (juzLine != null)
+                            Text(
+                              juzLine,
+                              maxLines: 1,
+                              softWrap: false,
+                              style: infoStyle,
+                            ),
+                          Text(
+                            ayahLine,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: infoStyle,
+                          ),
+                          if (revLine != null)
+                            Text(
+                              revLine,
+                              maxLines: 1,
+                              softWrap: false,
+                              style: infoStyle,
+                            ),
+                        ],
                       ),
-                    ],
-                  ),
-                ),
-                if (showFolderAction)
-                  IconButton(
-                    tooltip: l10n.quranFolderAssign,
-                    constraints: const BoxConstraints(
-                      minWidth: 48,
-                      minHeight: 48,
-                    ),
-                    onPressed: () => _showAssignFolderDialog(surah.id),
-                    icon: Icon(
-                      Icons.drive_file_move_outlined,
-                      color: palette.textSecondary,
-                      size: 20,
                     ),
                   ),
-                if (isFav) ...[
-                  const SizedBox(width: AppSpacing.xs),
-                  Icon(
-                    Icons.bookmark_rounded,
-                    color: palette.accent,
-                    size: 20,
-                  ),
+                  if (showFolderAction)
+                    IconButton(
+                      tooltip: l10n.quranFolderAssign,
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
+                      onPressed: () => _showAssignFolderDialog(surah.id),
+                      icon: Icon(
+                        Icons.drive_file_move_outlined,
+                        color: palette.textSecondary,
+                        size: 20,
+                      ),
+                    ),
                 ],
-                const SizedBox(width: AppSpacing.xs),
-                Icon(
-                  Icons.arrow_forward_ios_rounded,
-                  size: 14,
-                  color: palette.textSecondary,
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -1004,111 +1070,103 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
         : null;
 
     final dailyAyah = QuranService.pickDailyAyah(_document, DateTime.now());
-    final hasDailyAyah = dailyAyah != null;
-
-    return Column(
-      children: [
-        if (lastReadSurah != null && savedLast != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg,
-              AppSpacing.sm,
-              AppSpacing.lg,
-              AppSpacing.xs,
+    final headerItems = <Widget>[
+      if (lastReadSurah != null && savedLast != null)
+        Material(
+          color: palette.primarySoft,
+          borderRadius: BorderRadius.circular(AppRadii.md),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(AppRadii.md),
+            onTap: () => _openSurah(
+              lastReadSurah,
+              initialScrollOffset: savedLast.scrollOffset,
+              initialAyahNumber: lastAyah,
             ),
-            child: Material(
-              color: palette.primarySoft,
-              borderRadius: BorderRadius.circular(AppRadii.md),
-              child: InkWell(
+            child: Container(
+              padding: const EdgeInsets.all(AppSpacing.md),
+              decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(AppRadii.md),
-                onTap: () => _openSurah(
-                  lastReadSurah,
-                  initialScrollOffset: savedLast.scrollOffset,
-                  initialAyahNumber: lastAyah,
-                ),
-                child: Container(
-                  padding: const EdgeInsets.all(AppSpacing.md),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(AppRadii.md),
-                    border: Border.all(color: palette.primary),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.history_rounded, color: palette.primary),
-                      const SizedBox(width: AppSpacing.sm),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              l10n.quranContinueReading,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .bodyMedium
-                                  ?.copyWith(color: palette.primary),
-                            ),
-                            Text(
-                              lastAyah != null
-                                  ? '${lastReadSurah.name} • ${l10n.quranAyahLabel} $lastAyah'
-                                  : lastReadSurah.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                          ],
+                border: Border.all(color: palette.primary),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.history_rounded, color: palette.primary),
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          l10n.quranContinueReading,
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.copyWith(color: palette.primary),
                         ),
-                      ),
-                      Icon(
-                        Icons.arrow_forward_ios_rounded,
-                        size: 15,
-                        color: palette.primary,
-                      ),
-                    ],
+                        Text(
+                          lastAyah != null
+                              ? '${lastReadSurah.name} • ${l10n.quranAyahLabel} $lastAyah'
+                              : lastReadSurah.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ],
+                    ),
                   ),
-                ),
+                  Icon(
+                    Icons.arrow_forward_ios_rounded,
+                    size: 15,
+                    color: palette.primary,
+                  ),
+                ],
               ),
             ),
           ),
-        if (!_document.metadata.isAvailable)
-          _buildMetadataNote(l10n, palette),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            AppSpacing.lg,
-            AppSpacing.xs,
-            AppSpacing.lg,
-            AppSpacing.xs,
+        ),
+      if (!_document.metadata.isAvailable)
+        Container(
+          padding: const EdgeInsets.all(AppSpacing.md),
+          decoration: BoxDecoration(
+            color: palette.surfaceMuted,
+            borderRadius: BorderRadius.circular(AppRadii.sm),
+            border: Border.all(color: palette.border),
           ),
           child: Text(
-            l10n.quranPrayerPairNote,
+            l10n.quranMetadataMissing,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: palette.textSecondary,
                 ),
           ),
         ),
-        Expanded(
-          child: ListView.separated(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg,
-              AppSpacing.xs,
-              AppSpacing.lg,
-              AppSpacing.xl,
+      Text(
+        l10n.quranPrayerPairNote,
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: palette.textSecondary,
             ),
-            itemCount: _document.surahs.length + (hasDailyAyah ? 1 : 0),
-            separatorBuilder: (_, __) => const SizedBox(height: AppSpacing.sm),
-            itemBuilder: (context, index) {
-              if (dailyAyah != null && index == 0) {
-                return _buildDailyAyahCard(l10n, palette, dailyAyah);
-              }
-              final surahIndex = hasDailyAyah ? index - 1 : index;
-              return _buildSurahTile(
-                l10n,
-                palette,
-                _document.surahs[surahIndex],
-              );
-            },
-          ),
-        ),
-      ],
+      ),
+      if (dailyAyah != null) _buildDailyAyahCard(l10n, palette, dailyAyah),
+    ];
+
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        AppSpacing.xs,
+        AppSpacing.lg,
+        AppSpacing.xl,
+      ),
+      itemCount: headerItems.length + _document.surahs.length,
+      separatorBuilder: (_, __) => const SizedBox(height: AppSpacing.sm),
+      itemBuilder: (context, index) {
+        if (index < headerItems.length) {
+          return headerItems[index];
+        }
+        return _buildSurahTile(
+          l10n,
+          palette,
+          _document.surahs[index - headerItems.length],
+        );
+      },
     );
   }
 

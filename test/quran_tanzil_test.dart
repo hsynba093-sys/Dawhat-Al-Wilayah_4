@@ -350,7 +350,7 @@ void main() {
       expect(find.text('سورة البقرة'), findsOneWidget);
       expect(find.textContaining('مكية'), findsWidgets);
       expect(find.textContaining('مدنية'), findsOneWidget);
-      expect(find.textContaining('الجزء 1–2'), findsOneWidget);
+      expect(find.textContaining('جزء 1–2'), findsOneWidget);
       expect(find.text('https://tanzil.net'), findsNothing);
 
       // تبويب الأجزاء يعرض 30 جزءاً من ملف البيانات

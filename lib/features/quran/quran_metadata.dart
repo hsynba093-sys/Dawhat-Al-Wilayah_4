@@ -49,6 +49,7 @@ class QuranSajda {
 class QuranMetadata {
   const QuranMetadata({
     required this.surahNames,
+    this.surahTranslitNames = const <int, String>{},
     required this.revelationTypes,
     required this.juzStarts,
     required this.hizbQuarters,
@@ -61,6 +62,7 @@ class QuranMetadata {
 
   static const QuranMetadata empty = QuranMetadata(
     surahNames: <int, String>{},
+    surahTranslitNames: <int, String>{},
     revelationTypes: <int, RevelationType>{},
     juzStarts: <QuranJuzStart>[],
     hizbQuarters: <QuranDivisionStart>[],
@@ -70,6 +72,7 @@ class QuranMetadata {
   );
 
   final Map<int, String> surahNames;
+  final Map<int, String> surahTranslitNames;
   final Map<int, RevelationType> revelationTypes;
   final List<QuranJuzStart> juzStarts;
   final List<QuranDivisionStart> hizbQuarters;
@@ -78,6 +81,7 @@ class QuranMetadata {
   final Map<String, QuranSajda> sajdasByKey;
 
   bool get hasSurahNames => surahNames.isNotEmpty;
+  bool get hasSurahTranslitNames => surahTranslitNames.isNotEmpty;
   bool get hasRevelationTypes => revelationTypes.isNotEmpty;
   bool get hasJuz => juzStarts.isNotEmpty;
   bool get hasHizbs => hizbQuarters.isNotEmpty;
@@ -86,6 +90,7 @@ class QuranMetadata {
 
   bool get isAvailable =>
       hasSurahNames ||
+      hasSurahTranslitNames ||
       hasRevelationTypes ||
       hasJuz ||
       hasHizbs ||
@@ -96,6 +101,9 @@ class QuranMetadata {
   static const Set<int> prayerPairSurahs = <int>{93, 94, 105, 106};
 
   String? surahNameFor(int surahNumber) => surahNames[surahNumber];
+
+  String? surahTranslitNameFor(int surahNumber) =>
+      surahTranslitNames[surahNumber];
 
   RevelationType? revelationTypeFor(int surahNumber) =>
       revelationTypes[surahNumber];
@@ -326,6 +334,7 @@ class QuranMetadata {
     final content = xml.startsWith('\uFEFF') ? xml.substring(1) : xml;
 
     final names = <int, String>{};
+    final translitNames = <int, String>{};
     final revelation = <int, RevelationType>{};
     for (final match in _suraTagPattern.allMatches(content)) {
       final attrs = _parseAttributes(match.group(1) ?? '');
@@ -336,6 +345,10 @@ class QuranMetadata {
       final rawName = (attrs['name'] ?? '').trim();
       if (rawName.isNotEmpty) {
         names[index] = rawName;
+      }
+      final rawTname = (attrs['tname'] ?? '').trim();
+      if (rawTname.isNotEmpty) {
+        translitNames[index] = rawTname;
       }
       final rawType = (attrs['type'] ?? '').toLowerCase();
       if (rawType == 'meccan') {
@@ -390,6 +403,7 @@ class QuranMetadata {
     sajdaList.sort((a, b) => a.index.compareTo(b.index));
 
     if (names.isEmpty &&
+        translitNames.isEmpty &&
         revelation.isEmpty &&
         sortedJuz.isEmpty &&
         sortedQuarters.isEmpty &&
@@ -400,6 +414,7 @@ class QuranMetadata {
 
     return QuranMetadata(
       surahNames: Map<int, String>.unmodifiable(names),
+      surahTranslitNames: Map<int, String>.unmodifiable(translitNames),
       revelationTypes: Map<int, RevelationType>.unmodifiable(revelation),
       juzStarts: List<QuranJuzStart>.unmodifiable(sortedJuz),
       hizbQuarters: List<QuranDivisionStart>.unmodifiable(sortedQuarters),
