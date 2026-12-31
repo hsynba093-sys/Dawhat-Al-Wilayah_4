@@ -451,6 +451,14 @@ class SettingsScreen extends StatelessWidget {
                               ),
                             ],
                           ),
+                          const SizedBox(height: AppSpacing.xs),
+                          Text(
+                            l10n.aboutSurahNamesFontAttribution,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(color: palette.textSecondary),
+                          ),
                           const SizedBox(height: AppSpacing.md),
                           OutlinedButton.icon(
                             onPressed: () => _replayWelcome(context),

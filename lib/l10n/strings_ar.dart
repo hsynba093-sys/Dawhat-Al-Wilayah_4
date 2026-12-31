@@ -760,6 +760,10 @@ class StringsAr implements AppStrings {
   String get aboutQuranSourceShort => 'نص القرآن: tanzil.net';
 
   @override
+  String get aboutSurahNamesFontAttribution =>
+      'خط أسماء السور: خط الغريب، الخطاط علي مشرف، تطوير عبودي عمار (للاستخدام غير التجاري).';
+
+  @override
   String get aboutLicensesButton => 'تراخيص الخطوط والمكتبات';
 
   @override

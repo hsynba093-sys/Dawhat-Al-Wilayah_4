@@ -761,6 +761,10 @@ class StringsEn implements AppStrings {
   String get aboutQuranSourceShort => 'Quran text: tanzil.net';
 
   @override
+  String get aboutSurahNamesFontAttribution =>
+      'Surah names font: Elgharib, calligrapher Ali Moshref, developed by Abody Ammar (for non-commercial use).';
+
+  @override
   String get aboutLicensesButton => 'Font & Library Licenses';
 
   @override

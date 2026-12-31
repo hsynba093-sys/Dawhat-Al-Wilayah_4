@@ -47,4 +47,7 @@ flutter:
     - family: AmiriQuran
       fonts:
         - asset: assets/data/AmiriQuran-Regular.ttf
+    - family: SurahNames
+      fonts:
+        - asset: assets/data/Elgharib Surah Name Without.ttf
 

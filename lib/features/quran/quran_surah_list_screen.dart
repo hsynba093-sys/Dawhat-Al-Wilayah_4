@@ -77,7 +77,16 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
       <String, ({List<QuranSurah> surahs, List<QuranAyahMatch> ayahs})>{};
   static const Duration _searchDebounceDelay = Duration(milliseconds: 180);
   static const int _maxSearchCacheEntries = 8;
+  static const String _surahNamesFontFamily = 'SurahNames';
   bool _isLoading = true;
+
+  static String _displaySurahNameForFont(QuranSurah surah) {
+    return switch (surah.number) {
+      82 => 'الإنفطار',
+      84 => 'الإنشقاق',
+      _ => surah.name,
+    };
+  }
 
   @override
   void initState() {
@@ -912,11 +921,28 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        surah.name,
-                        style: Theme.of(context).textTheme.titleMedium,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Text(
+                            'سورة ${_displaySurahNameForFont(surah)}',
+                            textDirection: TextDirection.rtl,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleMedium
+                                ?.copyWith(
+                                  fontFamily: _surahNamesFontFamily,
+                                  fontSize: 30,
+                                  fontWeight: FontWeight.w400,
+                                  height: 1.35,
+                                  color: palette.textPrimary,
+                                ),
+                          ),
+                        ),
                       ),
                       const SizedBox(height: 2),
                       Text(

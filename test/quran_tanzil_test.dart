@@ -346,8 +346,8 @@ void main() {
       expect(find.text('المفضلة'), findsOneWidget);
 
       // بيانات السورة (الاسم، عدد الآيات، مكية/مدنية، الجزء)
-      expect(find.text('الفاتحة'), findsOneWidget);
-      expect(find.text('البقرة'), findsOneWidget);
+      expect(find.text('سورة الفاتحة'), findsOneWidget);
+      expect(find.text('سورة البقرة'), findsOneWidget);
       expect(find.textContaining('مكية'), findsWidgets);
       expect(find.textContaining('مدنية'), findsOneWidget);
       expect(find.textContaining('الجزء 1–2'), findsOneWidget);
