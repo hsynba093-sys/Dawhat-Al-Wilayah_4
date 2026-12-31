@@ -495,8 +495,14 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 4));
 
-      final ayahScrollable =
-          tester.state<ScrollableState>(find.byType(Scrollable).first);
+      final ayahScrollable = tester.state<ScrollableState>(
+        find
+            .descendant(
+              of: find.byType(ListView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
       final ayahMax = ayahScrollable.position.maxScrollExtent;
       for (final frac in <double>[0.15, 0.35, 0.6, 0.85, 1.0]) {
         ayahScrollable.position.jumpTo(ayahMax * frac);
@@ -530,8 +536,14 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 4));
 
-      final pageScrollable =
-          tester.state<ScrollableState>(find.byType(Scrollable).first);
+      final pageScrollable = tester.state<ScrollableState>(
+        find
+            .descendant(
+              of: find.byType(ListView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
       final pageMax = pageScrollable.position.maxScrollExtent;
       for (final frac in <double>[0.05, 0.12, 0.2, 0.3]) {
         pageScrollable.position.jumpTo(pageMax * frac);
