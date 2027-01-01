@@ -166,6 +166,7 @@ class _FakeAudioEngine implements QuranAudioEngine {
 
   String? lastPlayedUrl;
   Duration? lastSeek;
+  double lastVolume = 1.0;
   int playUrlCalls = 0;
   int resumeCalls = 0;
   int pauseCalls = 0;
@@ -208,6 +209,11 @@ class _FakeAudioEngine implements QuranAudioEngine {
   @override
   Future<void> seek(Duration position) async {
     lastSeek = position;
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {
+    lastVolume = volume;
   }
 
   @override
@@ -410,6 +416,7 @@ void main() {
         surahName: 'الفاتحة',
         source: source,
         engine: engine,
+        autoAdvance: false,
       );
       addTearDown(controller.dispose);
 
@@ -560,6 +567,91 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(engine.disposeCalls, 1);
     });
+
+    test('ينتقل تلقائياً للسورة التالية عند انتهاء الحالية ويتوقف عند 114',
+        () async {
+      final source = _FakeRecitationSource();
+      final engine = _FakeAudioEngine();
+      final controller = QuranRecitationController(
+        surahNumber: 1,
+        surahName: 'الفاتحة',
+        source: source,
+        engine: engine,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.play();
+      expect(controller.surahNumber, 1);
+
+      // محاكاة إغلاق شاشة القراءة بفصل مزامنة الشاشة: يستمر التشغيل والانتقال التلقائي.
+      controller.attachScreenSurahSync(null);
+      engine.emitComplete();
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(controller.surahNumber, 2);
+      expect(controller.surahName, 'البقرة');
+      expect(controller.playback.status, RecitationPlaybackStatus.playing);
+      expect(engine.lastPlayedUrl, 'https://audio.example.com/surah/2.mp3');
+
+      await controller.switchSurah(114, surahName: 'الناس', autoPlay: true);
+      engine.emitComplete();
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.surahNumber, 114);
+      expect(controller.playback.status, RecitationPlaybackStatus.idle);
+      expect(controller.playback.position, Duration.zero);
+    });
+
+    test('يوقف مؤقتاً عند نزع السماعة ولا يستأنف تلقائياً', () async {
+      final engine = _FakeAudioEngine();
+      final controller = QuranRecitationController(
+        surahNumber: 1,
+        surahName: 'الفاتحة',
+        source: _FakeRecitationSource(),
+        engine: engine,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.play();
+      expect(controller.playback.status, RecitationPlaybackStatus.playing);
+
+      await controller.handleBecomingNoisy();
+      expect(controller.playback.status, RecitationPlaybackStatus.paused);
+
+      // حتى لو انتهت مقاطعة لاحقة لا يُستأنف التشغيل بعد نزع السماعة.
+      await controller.handleAudioInterruption(begin: false, duck: false);
+      expect(controller.playback.status, RecitationPlaybackStatus.paused);
+    });
+
+    test('يتعامل مع مقاطعة المكالمات وخفض الصوت (duck) بشكل صحيح', () async {
+      final engine = _FakeAudioEngine();
+      final controller = QuranRecitationController(
+        surahNumber: 1,
+        surahName: 'الفاتحة',
+        source: _FakeRecitationSource(),
+        engine: engine,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.play();
+      expect(engine.lastVolume, 1.0);
+
+      await controller.handleAudioInterruption(begin: true, duck: true);
+      expect(engine.lastVolume, 0.35);
+      await controller.handleAudioInterruption(begin: false, duck: true);
+      expect(engine.lastVolume, 1.0);
+
+      await controller.handleAudioInterruption(begin: true, duck: false);
+      expect(controller.playback.status, RecitationPlaybackStatus.paused);
+      await controller.handleAudioInterruption(begin: false, duck: false);
+      expect(controller.playback.status, RecitationPlaybackStatus.playing);
+
+      // إذا أوقف المستخدم يدوياً أثناء المكالمة فلا يُستأنف تلقائياً بعدها.
+      await controller.handleAudioInterruption(begin: true, duck: false);
+      await controller.pause();
+      await controller.handleAudioInterruption(begin: false, duck: false);
+      expect(controller.playback.status, RecitationPlaybackStatus.paused);
+    });
   });
 
   group('RecitationPlayerSheet', () {
@@ -651,7 +743,7 @@ void main() {
   });
 
   group('SettingsScreen About', () {
-    testWidgets('يعرض إسناد التلاوة ورقم الإصدار 0.2.0+43 في عن التطبيق',
+    testWidgets('يعرض إسناد التلاوة ورقم الإصدار 0.2.0+44 في عن التطبيق',
         (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues(<String, Object>{});
       final settings = SettingsController();
@@ -669,7 +761,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(attribution, findsOneWidget);
-      expect(find.textContaining('0.2.0+43'), findsOneWidget);
+      expect(find.textContaining('0.2.0+44'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

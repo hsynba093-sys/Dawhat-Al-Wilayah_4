@@ -2,8 +2,10 @@
 """
 Configures AndroidManifest.xml and build.gradle(.kts) idempotently during CI builds:
 - Sets Arabic app label ("دوحة الولاية")
-- Adds internet, location, vibration, notification, boot, and exact-alarm permissions
+- Adds internet, wake-lock, foreground-service (mediaPlayback), location, vibration, notification, boot, and exact-alarm permissions
 - Adds flutter_local_notifications scheduled + boot receivers
+- Adds audio_service AudioService (foregroundServiceType=mediaPlayback) and MediaButtonReceiver
+- Updates MainActivity(.kt/.java) to extend AudioServiceActivity (or AudioServiceFragmentActivity)
 - Enables core library desugaring (desugar_jdk_libs:2.1.4) and multiDex
 Uses Python standard library only.
 """
@@ -16,6 +18,9 @@ from pathlib import Path
 
 PERMISSIONS = [
     "android.permission.INTERNET",
+    "android.permission.WAKE_LOCK",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
     "android.permission.ACCESS_FINE_LOCATION",
     "android.permission.ACCESS_COARSE_LOCATION",
     "android.permission.VIBRATE",
@@ -40,6 +45,25 @@ RECEIVERS_SNIPPET = """
         </receiver>
 """
 
+AUDIO_SERVICE_SNIPPET = """
+        <service
+            android:name="com.ryanheise.audioservice.AudioService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="true"
+            tools:ignore="Instantiatable">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+        <receiver
+            android:name="com.ryanheise.audioservice.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+"""
+
 
 def configure_manifest(manifest_path: Path) -> None:
     if not manifest_path.is_file():
@@ -55,6 +79,15 @@ def configure_manifest(manifest_path: Path) -> None:
         text,
         count=1,
     )
+
+    # 1b. Ensure xmlns:tools is declared on <manifest> for tools:ignore
+    if "xmlns:tools=" not in text:
+        text = re.sub(
+            r'(<manifest\b[^>]*?)(>)',
+            r'\1\n    xmlns:tools="http://schemas.android.com/tools"\2',
+            text,
+            count=1,
+        )
 
     # 2. Missing permissions before <application
     missing_perms = [
@@ -76,6 +109,15 @@ def configure_manifest(manifest_path: Path) -> None:
         text = re.sub(
             r"([ \t]*)</application>",
             lambda m: RECEIVERS_SNIPPET + m.group(1) + "</application>",
+            text,
+            count=1,
+        )
+
+    # 4. AudioService + MediaButtonReceiver inside <application> (Android 13/14+)
+    if "com.ryanheise.audioservice.AudioService" not in text:
+        text = re.sub(
+            r"([ \t]*)</application>",
+            lambda m: AUDIO_SERVICE_SNIPPET + m.group(1) + "</application>",
             text,
             count=1,
         )
@@ -158,10 +200,59 @@ def configure_gradle(app_dir: Path) -> None:
     print(f"No build.gradle(.kts) found in {app_dir}; skipping.")
 
 
+def configure_main_activity(app_dir: Path) -> None:
+    src_main = app_dir / "src" / "main"
+    candidates = list(src_main.glob("kotlin/**/MainActivity.kt")) + list(
+        src_main.glob("java/**/MainActivity.java")
+    )
+    if not candidates:
+        print(f"No MainActivity(.kt/.java) found under {src_main}; skipping.")
+        return
+
+    replacements = (
+        (
+            "io.flutter.embedding.android.FlutterFragmentActivity",
+            "com.ryanheise.audioservice.AudioServiceFragmentActivity",
+        ),
+        (
+            "io.flutter.embedding.android.FlutterActivity",
+            "com.ryanheise.audioservice.AudioServiceActivity",
+        ),
+    )
+
+    for path in candidates:
+        text = path.read_text(encoding="utf-8")
+        if (
+            "AudioServiceActivity" in text
+            or "AudioServiceFragmentActivity" in text
+        ):
+            print(f"MainActivity already configured at {path}; skipping.")
+            continue
+
+        updated = text
+        is_fragment = "FlutterFragmentActivity" in updated
+        for old_imp, new_imp in replacements:
+            updated = updated.replace(old_imp, new_imp)
+
+        target_class = (
+            "AudioServiceFragmentActivity" if is_fragment else "AudioServiceActivity"
+        )
+        old_class = "FlutterFragmentActivity" if is_fragment else "FlutterActivity"
+        updated = re.sub(rf"\b{old_class}\b", target_class, updated)
+
+        if updated != text:
+            path.write_text(updated, encoding="utf-8")
+            print(f"Updated {path} to extend {target_class}")
+        else:
+            print(f"No FlutterActivity superclass matched in {path}; skipping.")
+
+
 def main() -> int:
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
-    configure_manifest(root / "android" / "app" / "src" / "main" / "AndroidManifest.xml")
-    configure_gradle(root / "android" / "app")
+    app_dir = root / "android" / "app"
+    configure_manifest(app_dir / "src" / "main" / "AndroidManifest.xml")
+    configure_main_activity(app_dir)
+    configure_gradle(app_dir)
     return 0
 
 

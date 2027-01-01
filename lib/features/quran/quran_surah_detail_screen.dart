@@ -20,7 +20,7 @@ import 'quran_folder_dialog.dart';
 import 'quran_metadata.dart';
 import 'quran_models.dart';
 import 'quran_reading_service.dart';
-import 'audioplayers_engine.dart';
+import 'quran_recitation_background.dart';
 import 'quran_recitation_contracts.dart';
 import 'quran_recitation_controller.dart';
 import 'quran_recitation_sheet.dart';
@@ -204,6 +204,7 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
 
   // متحكم هيكل مشغل التلاوة (يُنشأ عند الطلب لتوفير الذاكرة)
   QuranRecitationController? _recitationController;
+  bool _ownsRecitationController = false;
 
   @override
   void initState() {
@@ -541,9 +542,6 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
       _isAppResumed = false;
       _cancelAllDwellTimers();
       _stopAutoScroll();
-      if (_recitationController?.isPlaying == true) {
-        unawaited(_recitationController!.pause());
-      }
       _setWakelock(false);
       _flushReadingStats(restartSession: false);
     }
@@ -2091,9 +2089,11 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
       final maxExtent = _scrollController.position.maxScrollExtent;
       _scrollController.jumpTo(restoredOffset.clamp(0.0, maxExtent));
     }
-    if (_recitationController != null && !fromRecitation) {
+    final activeController =
+        _recitationController ?? QuranRecitationService.instance.activeController;
+    if (activeController != null && !fromRecitation && !activeController.isActive) {
       unawaited(
-        _recitationController!.switchSurah(
+        activeController.switchSurah(
           next.number,
           surahName: next.name,
         ),
@@ -2113,18 +2113,43 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
     return null;
   }
 
-  QuranRecitationController _ensureRecitationController() {
-    return _recitationController ??= QuranRecitationController(
-      surahNumber: _currentSurah.number,
-      surahName: _currentSurah.name,
-      source: widget.recitationSource ?? const QuranFoundationRecitationSource(),
-      engine: widget.audioEngine ?? AudioplayersQuranEngine(),
-      onChangeSurah: _allSurahs.isNotEmpty ? _onRecitationChangeSurah : null,
+  Future<QuranRecitationController> _ensureRecitationController() async {
+    final existing = _recitationController;
+    if (existing != null) {
+      existing.attachScreenSurahSync(
+        _allSurahs.isNotEmpty ? _onRecitationChangeSurah : null,
+      );
+      return existing;
+    }
+
+    if (widget.recitationSource != null || widget.audioEngine != null) {
+      _ownsRecitationController = true;
+      return _recitationController = QuranRecitationController(
+        surahNumber: _currentSurah.number,
+        surahName: _currentSurah.name,
+        source: widget.recitationSource,
+        engine: widget.audioEngine,
+        onChangeSurah: _allSurahs.isNotEmpty ? _onRecitationChangeSurah : null,
+      );
+    }
+
+    final shared = await QuranRecitationService.instance.ensureController(
+      initialSurahNumber: _currentSurah.number,
+      initialSurahName: _currentSurah.name,
     );
+    shared.attachScreenSurahSync(
+      _allSurahs.isNotEmpty ? _onRecitationChangeSurah : null,
+    );
+    _ownsRecitationController = false;
+    _recitationController = shared;
+    return shared;
   }
 
   Future<void> _showRecitationSheet() async {
-    final controller = _ensureRecitationController();
+    final controller = await _ensureRecitationController();
+    if (!mounted) {
+      return;
+    }
     final readerTheme = _resolveReaderTheme();
     final palette = readerTheme.extension<AppPalette>() ??
         AppTheme.light().extension<AppPalette>()!;
@@ -2219,7 +2244,10 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
         );
       }
     }
-    _recitationController?.dispose();
+    _recitationController?.attachScreenSurahSync(null);
+    if (_ownsRecitationController) {
+      _recitationController?.dispose();
+    }
     _recitationController = null;
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
@@ -2678,9 +2706,6 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
         onPopInvokedWithResult: (didPop, _) {
           if (didPop) {
             _stopAutoScroll(updateState: false);
-            if (_recitationController != null) {
-              unawaited(_recitationController!.stop());
-            }
             if (_scrollController.hasClients) {
               _saveOffsetIfNeeded(_scrollController.offset);
             }

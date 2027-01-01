@@ -122,6 +122,7 @@ class QuranFoundationRecitationSource implements QuranRecitationSource {
       'https://eywdfcxvjutsxrdihrqo.supabase.co/functions/v1/swift-api';
   static const String defaultApiKey =
       'sb_publishable_TfjAsT-moK9K0Eo-hdG0uQ_8tTrUmKq';
+  static const String reciterShortName = 'عبد الباسط عبد الصمد (مرتل)';
   static const String attributionText =
       'عبد الباسط عبد الصمد (مرتل) - المصدر: Quran Foundation';
   static const int maxResponseBytes = 64 * 1024;
@@ -279,6 +280,7 @@ abstract class QuranAudioEngine {
   Future<void> pause();
   Future<void> stop();
   Future<void> seek(Duration position);
+  Future<void> setVolume(double volume);
   Stream<Duration> get onPositionChanged;
   Stream<Duration> get onDurationChanged;
   Stream<void> get onComplete;
@@ -303,6 +305,9 @@ class NoOpAudioEngine implements QuranAudioEngine {
 
   @override
   Future<void> seek(Duration position) async {}
+
+  @override
+  Future<void> setVolume(double volume) async {}
 
   @override
   Stream<Duration> get onPositionChanged => const Stream<Duration>.empty();

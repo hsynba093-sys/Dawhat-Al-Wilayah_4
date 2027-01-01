@@ -21,7 +21,7 @@ class SettingsScreen extends StatelessWidget {
     this.backupService = const BackupService(),
   });
 
-  static const String appVersion = '0.2.0+43';
+  static const String appVersion = '0.2.0+44';
 
   final SettingsController controller;
   final LocationController? locationController;
