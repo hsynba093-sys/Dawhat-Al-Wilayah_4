@@ -2051,7 +2051,7 @@ void main() {
       Navigator.of(tester.element(contSheet.first)).pop();
       await tester.pumpAndSettle();
 
-      // 3) الفاتحة تبقى بسملتها آية 1، والتوبة بلا بسملة
+      // 3) الفاتحة (صفحة 1) تبقى بسملتها آية 1 برقمها فقط، والتوبة (صفحة 187) بلا بسملة
       final fatiha = doc.findByNumber(1)!;
       await tester.pumpWidget(
         _wrapRtl(
@@ -2067,14 +2067,33 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text(QuranService.basmalaText), findsNothing);
+      final fatihaPage = find.byKey(const ValueKey<int>(1));
+      expect(fatihaPage, findsOneWidget);
+      expect(
+        find.descendant(
+          of: fatihaPage,
+          matching: find.text(QuranService.basmalaText),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: fatihaPage,
+          matching: find.text(QuranService.basmalaWithShaddaText),
+        ),
+        findsNothing,
+      );
       final fatihaPlain = tester
           .widgetList<Text>(
-            find.byWidgetPredicate((w) => w is Text && w.textSpan != null),
+            find.descendant(
+              of: fatihaPage,
+              matching: find.byWidgetPredicate((w) => w is Text && w.textSpan != null),
+            ),
           )
           .map((w) => w.textSpan!.toPlainText())
           .join(' ');
       expect(fatihaPlain.contains(fatiha.ayahs.first.text), isTrue);
+      expect(fatihaPlain.contains('${fatiha.ayahs.first.text} ﴿1﴾'), isTrue);
 
       final tawbah = doc.findByNumber(9)!;
       await tester.pumpWidget(
@@ -2091,8 +2110,22 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text(QuranService.basmalaText), findsNothing);
-      expect(find.text(QuranService.basmalaWithShaddaText), findsNothing);
+      final tawbahPage = find.byKey(const ValueKey<int>(187));
+      expect(tawbahPage, findsOneWidget);
+      expect(
+        find.descendant(
+          of: tawbahPage,
+          matching: find.text(QuranService.basmalaText),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: tawbahPage,
+          matching: find.text(QuranService.basmalaWithShaddaText),
+        ),
+        findsNothing,
+      );
       expect(tester.takeException(), isNull);
     });
   });
