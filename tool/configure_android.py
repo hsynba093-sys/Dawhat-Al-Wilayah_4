@@ -2,7 +2,7 @@
 """
 Configures AndroidManifest.xml and build.gradle(.kts) idempotently during CI builds:
 - Sets Arabic app label ("دوحة الولاية")
-- Adds location, vibration, notification, boot, and exact-alarm permissions
+- Adds internet, location, vibration, notification, boot, and exact-alarm permissions
 - Adds flutter_local_notifications scheduled + boot receivers
 - Enables core library desugaring (desugar_jdk_libs:2.1.4) and multiDex
 Uses Python standard library only.
@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 PERMISSIONS = [
+    "android.permission.INTERNET",
     "android.permission.ACCESS_FINE_LOCATION",
     "android.permission.ACCESS_COARSE_LOCATION",
     "android.permission.VIBRATE",

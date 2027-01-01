@@ -1164,10 +1164,29 @@ class StringsEn implements AppStrings {
   String get quranStatsNoCompletedSurahs => 'No completed surahs yet.';
 
   @override
+  String get aboutRecitationAttribution =>
+      'Recitation: عبد الباسط عبد الصمد (مرتل) - المصدر: Quran Foundation';
+
+  @override
   String get quranRecitationTitle => 'Recitation';
 
   @override
-  String get quranRecitationSourceLabel => 'Source';
+  String get quranRecitationPlay => 'Play';
+
+  @override
+  String get quranRecitationPause => 'Pause';
+
+  @override
+  String get quranRecitationPrevSurah => 'Previous surah';
+
+  @override
+  String get quranRecitationNextSurah => 'Next surah';
+
+  @override
+  String get quranRecitationRetry => 'Retry';
+
+  @override
+  String get quranRecitationLoading => 'Loading recitation...';
 
   @override
   String get quranRecitationNoSource => 'Disabled (no licensed source)';
@@ -1177,97 +1196,18 @@ class StringsEn implements AppStrings {
       'Recitation is currently disabled until a licensed audio source is added.';
 
   @override
-  String get quranRecitationPlay => 'Play';
-
-  @override
-  String get quranRecitationPause => 'Pause';
-
-  @override
-  String get quranRecitationPrev => 'Previous';
-
-  @override
-  String get quranRecitationNext => 'Next';
-
-  @override
-  String get quranRecitationSpeedLabel => 'Speed';
-
-  @override
-  String get quranRecitationRepeatLabel => 'Repeat';
-
-  @override
-  String get quranRecitationRepeatOff => 'Off';
-
-  @override
-  String get quranRecitationRepeatAyah => 'Ayah';
-
-  @override
-  String get quranRecitationRepeatRange => 'Range';
-
-  @override
-  String get quranRecitationRangeFrom => 'From ayah';
-
-  @override
-  String get quranRecitationRangeTo => 'To ayah';
-
-  @override
-  String get quranRecitationRangeApply => 'Apply';
-
-  @override
-  String get quranRecitationRangeInvalid => 'Invalid ayah range.';
-
-  @override
-  String get quranRecitationCurrentAyah => 'Current ayah';
-
-  @override
-  String get quranRecitationDownload => 'Download surah';
-
-  @override
-  String get quranRecitationResume => 'Resume';
-
-  @override
-  String get quranRecitationCancel => 'Cancel';
-
-  @override
-  String get quranRecitationDelete => 'Delete';
-
-  @override
-  String get quranRecitationDownloaded => 'Downloaded';
-
-  @override
-  String get quranRecitationDownloading => 'Downloading';
-
-  @override
-  String get quranRecitationDownloadPaused => 'Paused';
-
-  @override
-  String get quranRecitationNotDownloaded => 'Not downloaded';
-
-  @override
-  String get quranRecitationSizeLabel => 'Size';
-
-  @override
-  String get quranRecitationVerify => 'Verify file';
-
-  @override
-  String get quranRecitationVerifyOk => 'File integrity verified.';
-
-  @override
   String get quranRecitationErrorNoSource =>
-      'No licensed recitation source is currently enabled.';
+      'Could not fetch the recitation link for this surah right now.';
 
   @override
   String get quranRecitationErrorNetwork =>
-      'Network disconnected. Progress was kept so you can resume later.';
+      'No internet connection or unable to reach the recitation service. Check your connection and retry.';
 
   @override
-  String get quranRecitationErrorStorageFull =>
-      'Not enough storage space to complete the download.';
-
-  @override
-  String get quranRecitationErrorCorrupted =>
-      'Corrupted or incomplete file detected. Delete and re-download it.';
+  String get quranRecitationErrorInvalidUrl =>
+      'The received audio URL is invalid or insecure.';
 
   @override
   String get quranRecitationErrorUnknown =>
-      'Could not complete the operation right now. Please try again.';
+      'Could not play the recitation right now. Please try again.';
 }

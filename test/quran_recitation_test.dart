@@ -1,439 +1,631 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:dawhat_alwilayah/core/theme/app_theme.dart';
 import 'package:dawhat_alwilayah/features/quran/quran_recitation_contracts.dart';
 import 'package:dawhat_alwilayah/features/quran/quran_recitation_controller.dart';
 import 'package:dawhat_alwilayah/features/quran/quran_recitation_sheet.dart';
+import 'package:dawhat_alwilayah/features/settings/settings_controller.dart';
+import 'package:dawhat_alwilayah/features/settings/settings_screen.dart';
 import 'package:dawhat_alwilayah/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeHttpHeaders implements HttpHeaders {
+  final Map<String, String> values = <String, String>{};
+
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {
+    values[name.toLowerCase()] = value.toString();
+  }
+
+  @override
+  String? value(String name) => values[name.toLowerCase()];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeHttpClientResponse extends Stream<List<int>>
+    implements HttpClientResponse {
+  _FakeHttpClientResponse({
+    required this.statusCode,
+    required this.body,
+  });
+
+  @override
+  final int statusCode;
+
+  final String body;
+  bool drained = false;
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int> event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    return Stream<List<int>>.value(utf8.encode(body)).listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
+
+  @override
+  Future<E> drain<E>([E? futureValue]) async {
+    drained = true;
+    return futureValue as E;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeHttpClientRequest implements HttpClientRequest {
+  _FakeHttpClientRequest(this._responseBuilder);
+
+  final Future<HttpClientResponse> Function(_FakeHttpClientRequest request)
+      _responseBuilder;
+
+  @override
+  final _FakeHttpHeaders headers = _FakeHttpHeaders();
+
+  @override
+  int contentLength = -1;
+
+  final List<int> writtenBytes = <int>[];
+
+  @override
+  void add(List<int> data) {
+    writtenBytes.addAll(data);
+  }
+
+  @override
+  Future<HttpClientResponse> close() => _responseBuilder(this);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeHttpClient implements HttpClient {
+  _FakeHttpClient(this._handler);
+
+  final Future<HttpClientResponse> Function(
+    Uri uri,
+    _FakeHttpClientRequest request,
+  ) _handler;
+
+  @override
+  Duration? connectionTimeout;
+
+  bool closed = false;
+  Uri? lastUri;
+  _FakeHttpClientRequest? lastRequest;
+
+  @override
+  Future<HttpClientRequest> postUrl(Uri url) async {
+    lastUri = url;
+    final req = _FakeHttpClientRequest((r) => _handler(url, r));
+    lastRequest = req;
+    return req;
+  }
+
+  @override
+  void close({bool force = false}) {
+    closed = true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 class _FakeRecitationSource implements QuranRecitationSource {
   _FakeRecitationSource({
-    this.bytesPerAyah = 2048,
+    this.urlForSurah,
+    this.errorOnResolve,
+    this.enabled = true,
   });
 
-  final bool enabled = true;
-  final bool ready = true;
-  final String name = 'مصدر اختبار وهمي';
-  final int bytesPerAyah;
+  final Future<String> Function(int surahNumber)? urlForSurah;
+  final RecitationException? errorOnResolve;
+  final bool enabled;
+  int resolveCalls = 0;
 
   @override
   RecitationSourceInfo get info => RecitationSourceInfo(
         id: 'fake_source',
-        displayName: name,
+        name: QuranFoundationRecitationSource.attributionText,
         isEnabled: enabled,
-        disabledReason: enabled ? null : 'مصدر معطل للاختبار.',
       );
 
   @override
-  Future<bool> get isReady async => ready;
-
-  @override
-  List<RecitationTrack> tracksForSurah(int surahNumber, int ayahCount) {
-    return List<RecitationTrack>.generate(
-      ayahCount,
-      (index) => RecitationTrack(
-        surahNumber: surahNumber,
-        ayahNumber: index + 1,
-        expectedSizeBytes: bytesPerAyah,
-        integrityTag: 'tag_${surahNumber}_${index + 1}',
-      ),
-    );
+  Future<String> resolveAudioUrl(int surahNumber) async {
+    resolveCalls++;
+    if (errorOnResolve != null) {
+      throw errorOnResolve!;
+    }
+    if (urlForSurah != null) {
+      return urlForSurah!(surahNumber);
+    }
+    return 'https://audio.example.com/surah/$surahNumber.mp3';
   }
 }
 
 class _FakeAudioEngine implements QuranAudioEngine {
-  final List<int> loadedAyahs = <int>[];
-  double lastSpeed = 1.0;
-  int playCalls = 0;
+  final StreamController<Duration> _positionController =
+      StreamController<Duration>.broadcast();
+  final StreamController<Duration> _durationController =
+      StreamController<Duration>.broadcast();
+  final StreamController<void> _completeController =
+      StreamController<void>.broadcast();
+
+  String? lastPlayedUrl;
+  Duration? lastSeek;
+  int playUrlCalls = 0;
+  int resumeCalls = 0;
   int pauseCalls = 0;
   int stopCalls = 0;
-  bool disposed = false;
-  RecitationException? errorOnLoad;
-  void Function()? _onCompleted;
+  int disposeCalls = 0;
+  Object? errorOnPlayUrl;
+
+  void emitPosition(Duration d) => _positionController.add(d);
+  void emitDuration(Duration d) => _durationController.add(d);
+  void emitComplete() => _completeController.add(null);
 
   @override
-  set onTrackCompleted(void Function()? callback) {
-    _onCompleted = callback;
-  }
-
-  void triggerComplete() {
-    _onCompleted?.call();
-  }
-
-  @override
-  Future<void> loadTrack(RecitationTrack track) async {
-    final err = errorOnLoad;
-    if (err != null) {
-      throw err;
+  Future<void> playUrl(String httpsUrl) async {
+    playUrlCalls++;
+    if (errorOnPlayUrl != null) {
+      throw errorOnPlayUrl!;
     }
-    loadedAyahs.add(track.ayahNumber);
+    final validated = validateHttpsAudioUrl(httpsUrl);
+    if (validated == null) {
+      throw const RecitationException(RecitationErrorKind.invalidAudioUrl);
+    }
+    lastPlayedUrl = validated;
   }
 
   @override
-  Future<void> play() async {
-    playCalls += 1;
+  Future<void> resume() async {
+    resumeCalls++;
   }
 
   @override
   Future<void> pause() async {
-    pauseCalls += 1;
+    pauseCalls++;
   }
 
   @override
   Future<void> stop() async {
-    stopCalls += 1;
+    stopCalls++;
   }
 
   @override
-  Future<void> setSpeed(double speed) async {
-    lastSpeed = speed;
+  Future<void> seek(Duration position) async {
+    lastSeek = position;
   }
+
+  @override
+  Stream<Duration> get onPositionChanged => _positionController.stream;
+
+  @override
+  Stream<Duration> get onDurationChanged => _durationController.stream;
+
+  @override
+  Stream<void> get onComplete => _completeController.stream;
 
   @override
   Future<void> dispose() async {
-    disposed = true;
+    disposeCalls++;
+    await _positionController.close();
+    await _durationController.close();
+    await _completeController.close();
   }
 }
 
-class _FakeRecitationDownloader implements QuranRecitationDownloader {
-  RecitationDownloadState state = RecitationDownloadState.empty;
-  RecitationException? errorDuringDownload;
-  bool emitPartialBeforeError = false;
-  bool verifyResult = true;
-  RecitationException? errorOnVerify;
-  int startCalls = 0;
-  int cancelCalls = 0;
-  int deleteCalls = 0;
-  int verifyCalls = 0;
-
-  @override
-  Future<RecitationDownloadState> getState(int surahNumber) async => state;
-
-  @override
-  Stream<RecitationDownloadState> startOrResume(
-    int surahNumber,
-    List<RecitationTrack> tracks,
-  ) {
-    startCalls += 1;
-    final total = tracks.fold<int>(0, (sum, t) => sum + t.expectedSizeBytes);
-    final controller = StreamController<RecitationDownloadState>();
-
-    Future<void>.microtask(() {
-      if (controller.isClosed) {
-        return;
-      }
-      final err = errorDuringDownload;
-      if (err != null) {
-        if (emitPartialBeforeError) {
-          final partial = state.downloadedBytes > 0
-              ? state.downloadedBytes
-              : (total ~/ 2);
-          state = RecitationDownloadState(
-            status: RecitationDownloadStatus.downloading,
-            downloadedBytes: partial,
-            totalBytes: total,
-          );
-          controller.add(state);
-        }
-        state = RecitationDownloadState(
-          status: RecitationDownloadStatus.error,
-          downloadedBytes: state.downloadedBytes,
-          totalBytes: total,
-          errorKind: err.kind,
-        );
-        controller.addError(err);
-        controller.close();
-        return;
-      }
-
-      final startBytes = state.downloadedBytes;
-      final midBytes =
-          startBytes == 0 ? total ~/ 2 : ((startBytes + total) ~/ 2);
-      state = RecitationDownloadState(
-        status: RecitationDownloadStatus.downloading,
-        downloadedBytes: midBytes,
-        totalBytes: total,
-      );
-      controller.add(state);
-
-      state = RecitationDownloadState(
-        status: RecitationDownloadStatus.downloaded,
-        downloadedBytes: total,
-        totalBytes: total,
-      );
-      controller.add(state);
-      controller.close();
-    });
-
-    return controller.stream;
-  }
-
-  @override
-  Future<RecitationDownloadState> cancel(int surahNumber) async {
-    cancelCalls += 1;
-    state = state.copyWith(
-      status: RecitationDownloadStatus.paused,
-      errorKind: RecitationErrorKind.none,
-    );
-    return state;
-  }
-
-  @override
-  Future<RecitationDownloadState> delete(int surahNumber) async {
-    deleteCalls += 1;
-    state = RecitationDownloadState.empty;
-    return state;
-  }
-
-  @override
-  Future<bool> verifyIntegrity(
-    int surahNumber,
-    List<RecitationTrack> tracks,
-  ) async {
-    verifyCalls += 1;
-    final err = errorOnVerify;
-    if (err != null) {
-      throw err;
-    }
-    return verifyResult;
-  }
-}
-
-Widget _wrapRtl(Widget child) {
+Widget _wrapRtl(Widget child, {ThemeData? theme}) {
   return MaterialApp(
     locale: const Locale('ar'),
     supportedLocales: AppLocalizations.supportedLocales,
-    localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
+    localizationsDelegates: const [
       AppLocalizations.delegate,
       GlobalMaterialLocalizations.delegate,
       GlobalWidgetsLocalizations.delegate,
       GlobalCupertinoLocalizations.delegate,
     ],
-    theme: AppTheme.light(),
-    home: Scaffold(body: child),
+    theme: theme ?? AppTheme.light(),
+    home: Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(body: child),
+    ),
   );
 }
 
 void main() {
-  group('هيكل مشغل التلاوة (بيانات وهمية بدون صوت أو روابط)', () {
-    test('المصدر الافتراضي معطّل ويحمي من التشغيل والتنزيل دون انهيار',
-        () async {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('validateHttpsAudioUrl', () {
+    test('يقبل روابط https الصالحة فقط ويرفض http وغيرها', () {
+      expect(
+        validateHttpsAudioUrl('https://cdn.example.com/audio/1.mp3'),
+        'https://cdn.example.com/audio/1.mp3',
+      );
+      expect(validateHttpsAudioUrl('http://cdn.example.com/audio/1.mp3'), isNull);
+      expect(validateHttpsAudioUrl('file:///tmp/1.mp3'), isNull);
+      expect(validateHttpsAudioUrl('https://user:pass@cdn.example.com/1.mp3'),
+          isNull);
+      expect(validateHttpsAudioUrl('https://cdn.example.com/with space.mp3'),
+          isNull);
+      expect(validateHttpsAudioUrl(''), isNull);
+      expect(validateHttpsAudioUrl(null), isNull);
+      expect(validateHttpsAudioUrl(123), isNull);
+    });
+  });
+
+  group('QuranFoundationRecitationSource', () {
+    test('يرسل POST بالعنوان والترويسات والجسم الصحيح ويعيد رابط https', () async {
+      late _FakeHttpClient client;
+      final source = QuranFoundationRecitationSource(
+        httpClientFactory: () {
+          client = _FakeHttpClient((uri, req) async {
+            return _FakeHttpClientResponse(
+              statusCode: 200,
+              body: jsonEncode(<String, String>{
+                'audio_url': 'https://audio.qurancdn.com/abdulbasit/112.mp3',
+              }),
+            );
+          });
+          return client;
+        },
+      );
+
+      final url = await source.resolveAudioUrl(112);
+
+      expect(url, 'https://audio.qurancdn.com/abdulbasit/112.mp3');
+      expect(
+        client.lastUri.toString(),
+        QuranFoundationRecitationSource.defaultEndpoint,
+      );
+      expect(
+        client.lastRequest?.headers.value('apikey'),
+        QuranFoundationRecitationSource.defaultApiKey,
+      );
+      expect(
+        client.lastRequest?.headers.value(HttpHeaders.contentTypeHeader),
+        'application/json',
+      );
+      expect(
+        jsonDecode(utf8.decode(client.lastRequest!.writtenBytes)),
+        <String, int>{'chapter': 112},
+      );
+      expect(client.closed, isTrue);
+    });
+
+    test('يرفض رابط http غير الآمن بخطأ invalidAudioUrl', () async {
+      final source = QuranFoundationRecitationSource(
+        httpClientFactory: () => _FakeHttpClient((uri, req) async {
+          return _FakeHttpClientResponse(
+            statusCode: 200,
+            body: jsonEncode(<String, String>{
+              'audio_url': 'http://insecure.example.com/1.mp3',
+            }),
+          );
+        }),
+      );
+
+      expect(
+        () => source.resolveAudioUrl(1),
+        throwsA(
+          isA<RecitationException>().having(
+            (e) => e.kind,
+            'kind',
+            RecitationErrorKind.invalidAudioUrl,
+          ),
+        ),
+      );
+    });
+
+    test('يحوّل أخطاء الشبكة والاستجابة غير الناجحة وJSON غير الصالح', () async {
+      final networkSource = QuranFoundationRecitationSource(
+        httpClientFactory: () => _FakeHttpClient((uri, req) async {
+          throw const SocketException('No internet');
+        }),
+      );
+      await expectLater(
+        networkSource.resolveAudioUrl(1),
+        throwsA(
+          isA<RecitationException>().having(
+            (e) => e.kind,
+            'kind',
+            RecitationErrorKind.networkUnavailable,
+          ),
+        ),
+      );
+
+      final serverErrorSource = QuranFoundationRecitationSource(
+        httpClientFactory: () => _FakeHttpClient((uri, req) async {
+          return _FakeHttpClientResponse(statusCode: 502, body: 'bad gateway');
+        }),
+      );
+      await expectLater(
+        serverErrorSource.resolveAudioUrl(1),
+        throwsA(
+          isA<RecitationException>().having(
+            (e) => e.kind,
+            'kind',
+            RecitationErrorKind.sourceUnavailable,
+          ),
+        ),
+      );
+
+      final badJsonSource = QuranFoundationRecitationSource(
+        httpClientFactory: () => _FakeHttpClient((uri, req) async {
+          return _FakeHttpClientResponse(statusCode: 200, body: '{broken');
+        }),
+      );
+      await expectLater(
+        badJsonSource.resolveAudioUrl(1),
+        throwsA(
+          isA<RecitationException>().having(
+            (e) => e.kind,
+            'kind',
+            RecitationErrorKind.sourceUnavailable,
+          ),
+        ),
+      );
+    });
+  });
+
+  group('QuranRecitationController', () {
+    test('المصدر المعطل يُظهر sourceUnavailable ولا يشغّل الصوت', () async {
+      final engine = _FakeAudioEngine();
       final controller = QuranRecitationController(
         surahNumber: 1,
-        ayahCount: 7,
+        surahName: 'الفاتحة',
+        source: const DisabledRecitationSource(),
+        engine: engine,
       );
       addTearDown(controller.dispose);
 
-      expect(controller.isSourceEnabled, isFalse);
       await controller.play();
+
       expect(controller.playback.status, RecitationPlaybackStatus.error);
       expect(
         controller.playback.errorKind,
         RecitationErrorKind.sourceUnavailable,
       );
-
-      await controller.startOrResumeDownload();
-      expect(controller.download.status, RecitationDownloadStatus.error);
-      expect(
-        controller.download.errorKind,
-        RecitationErrorKind.sourceUnavailable,
-      );
-
-      final verified = await controller.verifyFile();
-      expect(verified, isFalse);
+      expect(engine.playUrlCalls, 0);
     });
 
-    test('تبديل المصدر يعيد ضبط الحالة بأمان بين معطّل ومفعّل', () async {
+    test('تشغيل وإيقاف مؤقت واستئناف وتقديم وإيقاف كامل', () async {
+      final source = _FakeRecitationSource();
       final engine = _FakeAudioEngine();
-      final downloader = _FakeRecitationDownloader();
       final controller = QuranRecitationController(
         surahNumber: 1,
-        ayahCount: 5,
+        surahName: 'الفاتحة',
+        source: source,
         engine: engine,
-        downloader: downloader,
       );
       addTearDown(controller.dispose);
 
       await controller.play();
-      expect(
-        controller.playback.errorKind,
-        RecitationErrorKind.sourceUnavailable,
-      );
+      expect(controller.playback.status, RecitationPlaybackStatus.playing);
+      expect(engine.lastPlayedUrl, 'https://audio.example.com/surah/1.mp3');
+      expect(source.resolveCalls, 1);
 
-      await controller.setSource(_FakeRecitationSource());
-      expect(controller.isSourceEnabled, isTrue);
-      expect(controller.playback.errorKind, RecitationErrorKind.none);
+      engine.emitDuration(const Duration(minutes: 2));
+      engine.emitPosition(const Duration(seconds: 30));
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.playback.duration, const Duration(minutes: 2));
+      expect(controller.playback.position, const Duration(seconds: 30));
 
-      await controller.play();
-      expect(controller.playback.isPlaying, isTrue);
+      await controller.seek(const Duration(minutes: 5));
+      expect(controller.playback.position, const Duration(minutes: 2));
+      expect(engine.lastSeek, const Duration(minutes: 2));
 
-      await controller.setSource(const DisabledRecitationSource());
-      expect(controller.isSourceEnabled, isFalse);
-      expect(controller.playback.isPlaying, isFalse);
-      expect(engine.stopCalls, greaterThan(0));
-    });
-
-    test('التحكم بالتشغيل والسابق والتالي والتكرار والسرعة', () async {
-      final engine = _FakeAudioEngine();
-      final controller = QuranRecitationController(
-        surahNumber: 1,
-        ayahCount: 5,
-        source: _FakeRecitationSource(),
-        engine: engine,
-        downloader: _FakeRecitationDownloader(),
-      );
-      addTearDown(controller.dispose);
-
-      await controller.play();
-      expect(controller.playback.isPlaying, isTrue);
-      expect(controller.playback.currentAyah, 1);
-
-      await controller.previous();
-      expect(controller.playback.currentAyah, 1);
-
-      await controller.next();
-      expect(controller.playback.currentAyah, 2);
-
-      await controller.setSpeed(5.0);
-      expect(controller.playback.speed, QuranRecitationController.maxSpeed);
-      expect(engine.lastSpeed, QuranRecitationController.maxSpeed);
-
-      await controller.setSpeed(0.1);
-      expect(controller.playback.speed, QuranRecitationController.minSpeed);
-
-      // تكرار الآية الواحدة
-      controller.setRepeatMode(RecitationRepeatMode.ayah);
-      await controller.handleTrackCompleted();
-      expect(controller.playback.currentAyah, 2);
-
-      // رفض النطاق غير الصحيح
-      expect(controller.setRange(4, 2), isFalse);
-      expect(controller.setRange(0, 3), isFalse);
-      expect(controller.setRange(1, 9), isFalse);
-
-      // تكرار مقطع صالح
-      expect(controller.setRange(2, 3), isTrue);
-      await controller.handleTrackCompleted();
-      expect(controller.playback.currentAyah, 3);
-      await controller.handleTrackCompleted();
-      expect(controller.playback.currentAyah, 2);
-
-      // إيقاف مؤقت ثم إكمال بدون تكرار حتى النهاية
       await controller.pause();
       expect(controller.playback.status, RecitationPlaybackStatus.paused);
+      expect(engine.pauseCalls, 1);
 
-      controller.setRepeatMode(RecitationRepeatMode.off);
-      await controller.selectAyah(5);
-      await controller.handleTrackCompleted();
+      await controller.play();
+      expect(controller.playback.status, RecitationPlaybackStatus.playing);
+      expect(engine.resumeCalls, 1);
+      expect(source.resolveCalls, 1);
+
+      engine.emitComplete();
+      await Future<void>.delayed(Duration.zero);
       expect(controller.playback.status, RecitationPlaybackStatus.idle);
+      expect(controller.playback.position, Duration.zero);
+
+      await controller.stop();
+      expect(engine.stopCalls, greaterThanOrEqualTo(1));
     });
 
-    test('التنزيل حسب الطلب مع الإلغاء والاستئناف والحذف وعرض الحجم',
-        () async {
-      final downloader = _FakeRecitationDownloader();
+    test('التبديل بين السور يلتزم بالحدود 1..114 ويستدعي onChangeSurah', () async {
+      final source = _FakeRecitationSource();
+      final engine = _FakeAudioEngine();
+      final switched = <int>[];
       final controller = QuranRecitationController(
         surahNumber: 1,
-        ayahCount: 4,
-        source: _FakeRecitationSource(bytesPerAyah: 1024),
-        engine: _FakeAudioEngine(),
-        downloader: downloader,
+        surahName: 'الفاتحة',
+        source: source,
+        engine: engine,
+        onChangeSurah: (n) async {
+          switched.add(n);
+          return n == 2 ? 'البقرة' : 'الناس';
+        },
       );
       addTearDown(controller.dispose);
 
-      expect(formatByteSize(0), '0 B');
-      expect(formatByteSize(512), '512 B');
-      expect(formatByteSize(2048), '2.0 KB');
-      expect(formatByteSize(2 * 1024 * 1024), '2.0 MB');
-      expect(controller.totalExpectedBytes, 4096);
+      expect(controller.canGoPrevious, isFalse);
+      expect(controller.canGoNext, isTrue);
 
-      // انقطاع الإنترنت يبقي الجزء المنزّل لإتاحة الاستئناف
-      downloader.emitPartialBeforeError = true;
-      downloader.errorDuringDownload =
-          const RecitationException(RecitationErrorKind.networkUnavailable);
-      await controller.startOrResumeDownload();
-      await Future<void>.delayed(Duration.zero);
-      expect(
-        controller.download.errorKind,
-        RecitationErrorKind.networkUnavailable,
-      );
-      expect(controller.download.downloadedBytes, 2048);
-      expect(controller.download.canResume, isTrue);
+      await controller.previousSurah();
+      expect(controller.surahNumber, 1);
+      expect(switched, isEmpty);
 
-      // الاستئناف بعد عودة الاتصال يكمل التنزيل
-      downloader.errorDuringDownload = null;
-      await controller.startOrResumeDownload();
-      await Future<void>.delayed(Duration.zero);
-      expect(
-        controller.download.status,
-        RecitationDownloadStatus.downloaded,
-      );
-      expect(controller.download.downloadedBytes, 4096);
-      expect(await controller.verifyFile(), isTrue);
-      expect(controller.lastVerifySucceeded, isTrue);
+      await controller.nextSurah();
+      expect(controller.surahNumber, 2);
+      expect(controller.surahName, 'البقرة');
+      expect(switched, <int>[2]);
+      expect(controller.playback.status, RecitationPlaybackStatus.playing);
 
-      // الإلغاء والحذف
-      await controller.cancelDownload();
-      expect(controller.download.status, RecitationDownloadStatus.paused);
-      expect(downloader.cancelCalls, 1);
+      await controller.switchSurah(114, surahName: 'الناس');
+      expect(controller.canGoNext, isFalse);
+      expect(controller.canGoPrevious, isTrue);
+      expect(controller.playback.status, RecitationPlaybackStatus.idle);
 
-      await controller.deleteDownload();
-      expect(
-        controller.download.status,
-        RecitationDownloadStatus.notDownloaded,
-      );
-      expect(controller.download.downloadedBytes, 0);
-      expect(downloader.deleteCalls, 1);
+      await controller.nextSurah();
+      expect(controller.surahNumber, 114);
     });
 
-    test('معالجة امتلاء الذاكرة والملف التالف دون انهيار', () async {
-      final downloader = _FakeRecitationDownloader();
+    test('يتجاهل رد جلب قديم بعد تغيير السورة أو إغلاق المتحكم', () async {
+      final firstCompleter = Completer<String>();
+      final source = _FakeRecitationSource(
+        urlForSurah: (surah) {
+          if (surah == 1) {
+            return firstCompleter.future;
+          }
+          return Future<String>.value('https://audio.example.com/surah/$surah.mp3');
+        },
+      );
       final engine = _FakeAudioEngine();
       final controller = QuranRecitationController(
-        surahNumber: 2,
-        ayahCount: 3,
-        source: _FakeRecitationSource(bytesPerAyah: 1500),
+        surahNumber: 1,
+        surahName: 'الفاتحة',
+        source: source,
         engine: engine,
-        downloader: downloader,
       );
       addTearDown(controller.dispose);
 
-      // امتلاء الذاكرة
-      downloader.errorDuringDownload =
-          const RecitationException(RecitationErrorKind.storageFull);
-      await controller.startOrResumeDownload();
-      await Future<void>.delayed(Duration.zero);
-      expect(controller.download.errorKind, RecitationErrorKind.storageFull);
+      final playFuture = controller.play();
+      await controller.switchSurah(2, surahName: 'البقرة', autoPlay: true);
 
-      // ملف تالف أثناء الفحص
-      downloader.errorDuringDownload = null;
-      downloader.verifyResult = false;
-      expect(await controller.verifyFile(), isFalse);
-      expect(controller.download.errorKind, RecitationErrorKind.corruptedFile);
-      expect(controller.download.canDelete, isTrue);
+      firstCompleter.complete('https://audio.example.com/surah/1.mp3');
+      await playFuture;
 
-      // يمنع تشغيل الملف التالف ويعيد خطأ مفهوماً
-      await controller.play();
-      expect(controller.playback.errorKind, RecitationErrorKind.corruptedFile);
-
-      // خطأ ملف تالف من المحرك أثناء التحميل
-      await controller.deleteDownload();
-      engine.errorOnLoad =
-          const RecitationException(RecitationErrorKind.corruptedFile);
-      await controller.play();
-      expect(controller.playback.errorKind, RecitationErrorKind.corruptedFile);
-      expect(controller.download.errorKind, RecitationErrorKind.corruptedFile);
+      expect(controller.surahNumber, 2);
+      expect(engine.lastPlayedUrl, 'https://audio.example.com/surah/2.mp3');
     });
 
-    testWidgets('واجهة المشغل تعرض رسالة التعطيل افتراضياً وأزراراً بقياس لمس مناسب',
-        (tester) async {
+    test('إعادة المحاولة تجلب رابطاً جديداً بعد فشل الاتصال', () async {
+      var fail = true;
+      final source = _FakeRecitationSource(
+        urlForSurah: (surah) async {
+          if (fail) {
+            throw const RecitationException(
+              RecitationErrorKind.networkUnavailable,
+            );
+          }
+          return 'https://audio.example.com/surah/$surah.mp3';
+        },
+      );
+      final engine = _FakeAudioEngine();
       final controller = QuranRecitationController(
-        surahNumber: 1,
-        ayahCount: 7,
+        surahNumber: 112,
+        surahName: 'الإخلاص',
+        source: source,
+        engine: engine,
       );
       addTearDown(controller.dispose);
+
+      await controller.play();
+      expect(controller.playback.status, RecitationPlaybackStatus.error);
+      expect(
+        controller.playback.errorKind,
+        RecitationErrorKind.networkUnavailable,
+      );
+
+      fail = false;
+      await controller.retry();
+      expect(controller.playback.status, RecitationPlaybackStatus.playing);
+      expect(source.resolveCalls, 2);
+    });
+
+    test('dispose يتخلص من محرّك الصوت', () async {
+      final engine = _FakeAudioEngine();
+      final controller = QuranRecitationController(
+        surahNumber: 1,
+        surahName: 'الفاتحة',
+        source: _FakeRecitationSource(),
+        engine: engine,
+      );
+
+      controller.dispose();
+      await Future<void>.delayed(Duration.zero);
+      expect(engine.disposeCalls, 1);
+    });
+  });
+
+  group('RecitationPlayerSheet', () {
+    testWidgets(
+        'يعرض اسم القارئ والمصدر وعناصر التحكم الأساسية فقط بدون سرعة أو تنزيل أو تكرار',
+        (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final controller = QuranRecitationController(
+        surahNumber: 112,
+        surahName: 'الإخلاص',
+        source: _FakeRecitationSource(),
+        engine: _FakeAudioEngine(),
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        _wrapRtl(RecitationPlayerSheet(controller: controller)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('سورة الإخلاص'), findsOneWidget);
+      expect(
+        find.text(QuranFoundationRecitationSource.attributionText),
+        findsOneWidget,
+      );
+      expect(find.byType(Slider), findsOneWidget);
+      expect(find.text('السورة السابقة'), findsOneWidget);
+      expect(find.text('السورة التالية'), findsOneWidget);
+
+      // التأكد من حذف عناصر السرعة والتنزيل والتكرار.
+      expect(find.text('السرعة'), findsNothing);
+      expect(find.text('تنزيل السورة'), findsNothing);
+      expect(find.text('التكرار'), findsNothing);
+      expect(find.text('مقطع'), findsNothing);
+      expect(find.text('فحص الملف'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('يعرض رسالة خطأ واضحة وزر إعادة المحاولة عند انقطاع الإنترنت',
+        (WidgetTester tester) async {
+      var fail = true;
+      final controller = QuranRecitationController(
+        surahNumber: 1,
+        surahName: 'الفاتحة',
+        source: _FakeRecitationSource(
+          urlForSurah: (n) async {
+            if (fail) {
+              throw const RecitationException(
+                RecitationErrorKind.networkUnavailable,
+              );
+            }
+            return 'https://audio.example.com/surah/$n.mp3';
+          },
+        ),
+        engine: _FakeAudioEngine(),
+      );
+      addTearDown(controller.dispose);
+
+      await controller.play();
 
       await tester.pumpWidget(
         _wrapRtl(RecitationPlayerSheet(controller: controller)),
@@ -442,88 +634,44 @@ void main() {
 
       expect(
         find.text(
-          'التلاوة غير مفعّلة حالياً حتى تتم إضافة مصدر صوتي مرخّص ومعتمد.',
+          'لا يوجد اتصال بالإنترنت أو تعذّر الوصول إلى خدمة التلاوة. تحقق من الاتصال ثم أعد المحاولة.',
         ),
         findsOneWidget,
       );
+      final retryButton = find.text('إعادة المحاولة');
+      expect(retryButton, findsOneWidget);
 
-      final playButton = find.byTooltip('تشغيل');
-      expect(playButton, findsOneWidget);
-      final size = tester.getSize(playButton);
-      expect(size.width, greaterThanOrEqualTo(48));
-      expect(size.height, greaterThanOrEqualTo(48));
+      fail = false;
+      await tester.tap(retryButton);
+      await tester.pumpAndSettle();
+
+      expect(controller.playback.status, RecitationPlaybackStatus.playing);
+      expect(find.text('إعادة المحاولة'), findsNothing);
+      expect(tester.takeException(), isNull);
     });
+  });
 
-    testWidgets('واجهة المشغل مع مصدر وهمي تدعم التشغيل والتكرار والسرعة والتنزيل',
-        (tester) async {
-      final engine = _FakeAudioEngine();
-      final downloader = _FakeRecitationDownloader();
-      final controller = QuranRecitationController(
-        surahNumber: 1,
-        ayahCount: 5,
-        source: _FakeRecitationSource(bytesPerAyah: 1024),
-        engine: engine,
-        downloader: downloader,
-      );
-      addTearDown(controller.dispose);
+  group('SettingsScreen About', () {
+    testWidgets('يعرض إسناد التلاوة ورقم الإصدار 0.2.0+43 في عن التطبيق',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final settings = SettingsController();
+      await settings.load();
 
       await tester.pumpWidget(
-        _wrapRtl(RecitationPlayerSheet(controller: controller)),
+        _wrapRtl(SettingsScreen(controller: settings)),
       );
       await tester.pumpAndSettle();
 
-      // تشغيل ثم التالي
-      await tester.ensureVisible(find.byTooltip('تشغيل'));
-      await tester.tap(find.byTooltip('تشغيل'));
-      await tester.pumpAndSettle();
-      expect(controller.isPlaying, isTrue);
-
-      await tester.ensureVisible(find.byTooltip('التالي'));
-      await tester.tap(find.byTooltip('التالي'));
-      await tester.pumpAndSettle();
-      expect(controller.playback.currentAyah, 2);
-
-      // اختيار تكرار مقطع مع أرقام عربية ورفض نطاق خاطئ
-      await tester.ensureVisible(find.text('مقطع'));
-      await tester.tap(find.text('مقطع'));
+      final attribution = find.textContaining(
+        QuranFoundationRecitationSource.attributionText,
+      );
+      await tester.scrollUntilVisible(attribution, 300);
       await tester.pumpAndSettle();
 
-      final fromField = find.widgetWithText(TextField, 'من آية');
-      final toField = find.widgetWithText(TextField, 'إلى آية');
-      await tester.ensureVisible(fromField);
-      await tester.enterText(fromField, '٤');
-      await tester.enterText(toField, '٢');
-      await tester.ensureVisible(find.text('تطبيق'));
-      await tester.tap(find.text('تطبيق'));
-      await tester.pumpAndSettle();
-      expect(find.text('نطاق الآيات غير صحيح.'), findsOneWidget);
-
-      await tester.enterText(fromField, '٢');
-      await tester.enterText(toField, '٤');
-      await tester.tap(find.text('تطبيق'));
-      await tester.pumpAndSettle();
-      expect(find.text('نطاق الآيات غير صحيح.'), findsNothing);
-      expect(controller.playback.rangeStartAyah, 2);
-      expect(controller.playback.rangeEndAyah, 4);
-
-      // سرعة 1.5x
-      await tester.ensureVisible(find.text('1.5x'));
-      await tester.tap(find.text('1.5x'));
-      await tester.pumpAndSettle();
-      expect(controller.playback.speed, 1.5);
-
-      // التنزيل ثم عرض الحجم والحذف
-      await tester.ensureVisible(find.text('تنزيل السورة'));
-      await tester.tap(find.text('تنزيل السورة'));
-      await tester.pumpAndSettle();
-      expect(find.text('تم التنزيل'), findsOneWidget);
-      expect(find.textContaining('5.0 KB'), findsOneWidget);
-
-      await tester.ensureVisible(find.text('حذف'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('حذف'));
-      await tester.pumpAndSettle();
-      expect(find.text('غير منزّل'), findsOneWidget);
+      expect(attribution, findsOneWidget);
+      expect(find.textContaining('0.2.0+43'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }

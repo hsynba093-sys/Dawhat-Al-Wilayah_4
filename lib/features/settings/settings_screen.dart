@@ -21,7 +21,7 @@ class SettingsScreen extends StatelessWidget {
     this.backupService = const BackupService(),
   });
 
-  static const String appVersion = '0.2.0+42';
+  static const String appVersion = '0.2.0+43';
 
   final SettingsController controller;
   final LocationController? locationController;
@@ -456,6 +456,14 @@ class SettingsScreen extends StatelessWidget {
                           const SizedBox(height: AppSpacing.xs),
                           Text(
                             l10n.aboutSurahNamesFontAttribution,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(color: palette.textSecondary),
+                          ),
+                          const SizedBox(height: AppSpacing.xs),
+                          Text(
+                            l10n.aboutRecitationAttribution,
                             style: Theme.of(context)
                                 .textTheme
                                 .bodySmall

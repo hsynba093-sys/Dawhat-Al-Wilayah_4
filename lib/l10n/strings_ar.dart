@@ -1161,10 +1161,29 @@ class StringsAr implements AppStrings {
   String get quranStatsNoCompletedSurahs => 'لم تكتمل سورة بعد.';
 
   @override
+  String get aboutRecitationAttribution =>
+      'التلاوة: عبد الباسط عبد الصمد (مرتل) - المصدر: Quran Foundation';
+
+  @override
   String get quranRecitationTitle => 'التلاوة الصوتية';
 
   @override
-  String get quranRecitationSourceLabel => 'المصدر';
+  String get quranRecitationPlay => 'تشغيل';
+
+  @override
+  String get quranRecitationPause => 'إيقاف مؤقت';
+
+  @override
+  String get quranRecitationPrevSurah => 'السورة السابقة';
+
+  @override
+  String get quranRecitationNextSurah => 'السورة التالية';
+
+  @override
+  String get quranRecitationRetry => 'إعادة المحاولة';
+
+  @override
+  String get quranRecitationLoading => 'جاري تحميل التلاوة...';
 
   @override
   String get quranRecitationNoSource => 'غير مفعّل (لا يوجد مصدر مرخّص)';
@@ -1174,97 +1193,18 @@ class StringsAr implements AppStrings {
       'التلاوة غير مفعّلة حالياً حتى تتم إضافة مصدر صوتي مرخّص ومعتمد.';
 
   @override
-  String get quranRecitationPlay => 'تشغيل';
-
-  @override
-  String get quranRecitationPause => 'إيقاف مؤقت';
-
-  @override
-  String get quranRecitationPrev => 'السابق';
-
-  @override
-  String get quranRecitationNext => 'التالي';
-
-  @override
-  String get quranRecitationSpeedLabel => 'السرعة';
-
-  @override
-  String get quranRecitationRepeatLabel => 'التكرار';
-
-  @override
-  String get quranRecitationRepeatOff => 'بدون تكرار';
-
-  @override
-  String get quranRecitationRepeatAyah => 'الآية';
-
-  @override
-  String get quranRecitationRepeatRange => 'مقطع';
-
-  @override
-  String get quranRecitationRangeFrom => 'من آية';
-
-  @override
-  String get quranRecitationRangeTo => 'إلى آية';
-
-  @override
-  String get quranRecitationRangeApply => 'تطبيق';
-
-  @override
-  String get quranRecitationRangeInvalid => 'نطاق الآيات غير صحيح.';
-
-  @override
-  String get quranRecitationCurrentAyah => 'الآية الحالية';
-
-  @override
-  String get quranRecitationDownload => 'تنزيل السورة';
-
-  @override
-  String get quranRecitationResume => 'استئناف';
-
-  @override
-  String get quranRecitationCancel => 'إلغاء';
-
-  @override
-  String get quranRecitationDelete => 'حذف';
-
-  @override
-  String get quranRecitationDownloaded => 'تم التنزيل';
-
-  @override
-  String get quranRecitationDownloading => 'جاري التنزيل';
-
-  @override
-  String get quranRecitationDownloadPaused => 'متوقف مؤقتاً';
-
-  @override
-  String get quranRecitationNotDownloaded => 'غير منزّل';
-
-  @override
-  String get quranRecitationSizeLabel => 'الحجم';
-
-  @override
-  String get quranRecitationVerify => 'فحص الملف';
-
-  @override
-  String get quranRecitationVerifyOk => 'الملف سليم.';
-
-  @override
   String get quranRecitationErrorNoSource =>
-      'لا يوجد مصدر تلاوة مرخّص مفعّل حالياً.';
+      'تعذّر جلب رابط التلاوة لهذه السورة حالياً.';
 
   @override
   String get quranRecitationErrorNetwork =>
-      'انقطع الاتصال بالإنترنت. تم حفظ ما نُزّل ويمكنك الاستئناف لاحقاً.';
+      'لا يوجد اتصال بالإنترنت أو تعذّر الوصول إلى خدمة التلاوة. تحقق من الاتصال ثم أعد المحاولة.';
 
   @override
-  String get quranRecitationErrorStorageFull =>
-      'مساحة التخزين غير كافية لإكمال التنزيل.';
-
-  @override
-  String get quranRecitationErrorCorrupted =>
-      'تم اكتشاف ملف تالف أو غير مكتمل. احذفه وأعد التنزيل.';
+  String get quranRecitationErrorInvalidUrl =>
+      'رابط الصوت المستلم غير صالح أو غير آمن.';
 
   @override
   String get quranRecitationErrorUnknown =>
-      'تعذّر إتمام العملية حالياً. حاول مرة أخرى.';
+      'تعذّر تشغيل التلاوة حالياً. حاول مرة أخرى.';
 }
