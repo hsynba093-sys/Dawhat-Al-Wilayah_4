@@ -378,6 +378,14 @@ abstract class AppStrings {
   String get quranFolderEmpty;
   String get quranFolderCreate;
   String get quranFolderDeleteHint;
+  String get quranAyahMenuSelectMultiple;
+  String get quranAyahMenuRemoveBookmark;
+  String get quranAyahMenuCustomize;
+  String get quranAyahMenuCustomizeTitle;
+  String get quranAyahMenuKeepOneHint;
+  String get quranSelectedAyahsLabel;
+  String get quranCopySelected;
+  String get quranShareSelected;
   String get quranMemoMode;
   String get quranMemoHideAyahs;
   String get quranMemoTapToReveal;

@@ -18,6 +18,16 @@ enum QuranReadingBackground {
   sepia,
 }
 
+/// إجراءات قائمة الضغط المطول على الآية (قابلة للتوسعة والتخصيص).
+enum QuranAyahMenuAction {
+  copy,
+  share,
+  multiSelect,
+  bookmark,
+  folder,
+  note,
+}
+
 /// تفضيلات قراءة القرآن (الوضع، لون الخلفية، تباعد الأسطر، وسرعة التمرير التلقائي).
 class QuranReadingPreferences {
   const QuranReadingPreferences({
@@ -557,6 +567,7 @@ class QuranReadingService {
   static const String _wirdReminderHourKey = 'reader_quran_wird_reminder_hour';
   static const String _wirdReminderMinKey = 'reader_quran_wird_reminder_min';
   static const String _statsKey = 'reader_quran_stats_json';
+  static const String _ayahMenuActionsKey = 'reader_quran_ayah_menu_actions';
 
   static const int wirdNotificationId = 5000;
   static const String _wirdChannelId = 'dawhat_quran_wird';
@@ -773,5 +784,50 @@ class QuranReadingService {
       // يستمر التطبيق بدون توقف.
     }
     return updated;
+  }
+
+  /// يحمّل الإجراءات الظاهرة في قائمة الآية؛ عند غيابها أو تلفها يُظهر جميع الإجراءات.
+  Future<Set<QuranAyahMenuAction>> loadVisibleAyahMenuActions() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getStringList(_ayahMenuActionsKey);
+      if (raw == null || raw.isEmpty) {
+        return Set<QuranAyahMenuAction>.from(QuranAyahMenuAction.values);
+      }
+      final valid = <QuranAyahMenuAction>{};
+      for (final name in raw) {
+        for (final action in QuranAyahMenuAction.values) {
+          if (action.name == name) {
+            valid.add(action);
+            break;
+          }
+        }
+      }
+      if (valid.isEmpty) {
+        return Set<QuranAyahMenuAction>.from(QuranAyahMenuAction.values);
+      }
+      return valid;
+    } catch (_) {
+      return Set<QuranAyahMenuAction>.from(QuranAyahMenuAction.values);
+    }
+  }
+
+  /// يحفظ اختيار المستخدم للإجراءات الظاهرة في قائمة الآية (مع منع القائمة الفارغة).
+  Future<void> saveVisibleAyahMenuActions(
+    Set<QuranAyahMenuAction> actions,
+  ) async {
+    if (actions.isEmpty) {
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final ordered = QuranAyahMenuAction.values
+          .where(actions.contains)
+          .map((a) => a.name)
+          .toList(growable: false);
+      await prefs.setStringList(_ayahMenuActionsKey, ordered);
+    } catch (_) {
+      // يستمر التطبيق بدون توقف.
+    }
   }
 }

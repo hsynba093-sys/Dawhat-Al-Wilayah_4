@@ -1052,6 +1052,30 @@ class StringsAr implements AppStrings {
   String get quranFolderDeleteHint => 'سيُحذف المجلد فقط وتبقى المفضلة محفوظة.';
 
   @override
+  String get quranAyahMenuSelectMultiple => 'تحديد عدة آيات';
+
+  @override
+  String get quranAyahMenuRemoveBookmark => 'إزالة العلامة المرجعية';
+
+  @override
+  String get quranAyahMenuCustomize => 'تخصيص';
+
+  @override
+  String get quranAyahMenuCustomizeTitle => 'تخصيص قائمة الآية';
+
+  @override
+  String get quranAyahMenuKeepOneHint => 'اختر خياراً واحداً على الأقل.';
+
+  @override
+  String get quranSelectedAyahsLabel => 'المحدد';
+
+  @override
+  String get quranCopySelected => 'نسخ المحدد';
+
+  @override
+  String get quranShareSelected => 'مشاركة المحدد';
+
+  @override
   String get quranMemoMode => 'وضع الحفظ';
 
   @override

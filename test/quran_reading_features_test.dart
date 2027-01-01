@@ -804,10 +804,14 @@ void main() {
       expect(tinBasmala.textAlign, TextAlign.center);
       expect(find.text(tinSplit.text), findsOneWidget);
 
-      // الضغط المطول على الآية لا يحدد ولا ينسخ
+      // الضغط المطول على الآية لا يحدد ولا ينسخ (بل يفتح قائمة الإجراءات)
       await tester.longPress(find.text(tinSplit.text));
       await tester.pumpAndSettle();
       expect(copiedTexts, isEmpty);
+      if (find.byType(BottomSheet).evaluate().isNotEmpty) {
+        Navigator.of(tester.element(find.byType(BottomSheet).first)).pop();
+        await tester.pumpAndSettle();
+      }
 
       // النسخ من زر نسخ السورة فقط
       await tester.tap(find.byTooltip('نسخ'));
@@ -876,6 +880,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(copiedTexts, isEmpty);
+      if (find.byType(BottomSheet).evaluate().isNotEmpty) {
+        Navigator.of(tester.element(find.byType(BottomSheet).first)).pop();
+        await tester.pumpAndSettle();
+      }
       expect(tester.takeException(), isNull);
     });
   });
@@ -1762,6 +1770,280 @@ void main() {
       }
 
       expect(containsHighlight(rootSpan), isTrue);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('البسملة المزخرفة وقائمة الضغط المطول على الآية', () {
+    test('حفظ واسترجاع تخصيص أزرار قائمة الآية مع مقاومة البيانات التالفة',
+        () async {
+      const readingService = QuranReadingService();
+      // الافتراضي: جميع الأزرار ظاهرة
+      final defaults = await readingService.loadVisibleAyahMenuActions();
+      expect(defaults, equals(QuranAyahMenuAction.values.toSet()));
+
+      // حفظ مجموعة جزئية واسترجاعها
+      final subset = <QuranAyahMenuAction>{
+        QuranAyahMenuAction.copy,
+        QuranAyahMenuAction.note,
+      };
+      await readingService.saveVisibleAyahMenuActions(subset);
+      expect(await readingService.loadVisibleAyahMenuActions(), equals(subset));
+
+      // منع حفظ مجموعة فارغة (تبقى القيمة السابقة كما هي)
+      await readingService.saveVisibleAyahMenuActions(<QuranAyahMenuAction>{});
+      expect(await readingService.loadVisibleAyahMenuActions(), equals(subset));
+
+      // قيم تالفة أو غير معروفة تعود للافتراضي بأمان
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(
+        'reader_quran_ayah_menu_actions',
+        <String>['unknown_action', 'invalid_item'],
+      );
+      expect(
+        await readingService.loadVisibleAyahMenuActions(),
+        equals(QuranAyahMenuAction.values.toSet()),
+      );
+    });
+
+    test('formatMultipleAyahsForShare يرتب الآيات ويفصل البسملة بالأرقام العربية',
+        () {
+      final doc = _loadRealQuranDocument();
+      final ikhlas = doc.findByNumber(112)!;
+      final falaq = doc.findByNumber(113)!;
+
+      expect(
+        QuranService.formatMultipleAyahsForShare(
+          const <QuranAyah>[],
+          (n) => doc.findByNumber(n)?.name ?? '',
+        ),
+        isEmpty,
+      );
+
+      final singleSurah = QuranService.formatMultipleAyahsForShare(
+        <QuranAyah>[ikhlas.ayahs[2], ikhlas.ayahs[0]],
+        (n) => doc.findByNumber(n)?.name ?? '',
+      );
+      final ikhlasFirstBody = QuranService.splitLeadingBasmala(
+        112,
+        1,
+        ikhlas.ayahs[0].text,
+      ).text;
+      expect(
+        singleSurah,
+        '$ikhlasFirstBody ﴿١﴾\n${ikhlas.ayahs[2].text} ﴿٣﴾\n${ikhlas.name}',
+      );
+
+      final multiSurah = QuranService.formatMultipleAyahsForShare(
+        <QuranAyah>[falaq.ayahs[0], ikhlas.ayahs[3]],
+        (n) => doc.findByNumber(n)?.name ?? '',
+      );
+      final falaqFirstBody = QuranService.splitLeadingBasmala(
+        113,
+        1,
+        falaq.ayahs[0].text,
+      ).text;
+      expect(
+        multiSurah,
+        '${ikhlas.ayahs[3].text} ﴿٤﴾\n${ikhlas.name}\n\n'
+        '$falaqFirstBody ﴿١﴾\n${falaq.name}',
+      );
+    });
+
+    testWidgets(
+        'الضغط المطول في وضعي القراءة يفتح القائمة دون أزرار غير مبنية ويدعم التحديد المتعدد والتخصيص',
+        (tester) async {
+      final copiedTexts = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            final args = call.arguments as Map<dynamic, dynamic>?;
+            copiedTexts.add(args?['text']?.toString() ?? '');
+          }
+          return null;
+        },
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        );
+      });
+
+      final doc = _loadRealQuranDocument();
+      final ikhlas = doc.findByNumber(112)!;
+      final fakeService = _FakeQuranService(doc);
+      const readingService = QuranReadingService();
+
+      // 1) وضع آية آية
+      await readingService.savePreferences(
+        const QuranReadingPreferences(mode: QuranReadingMode.ayahByAyah),
+      );
+      await tester.pumpWidget(
+        _wrapRtl(
+          QuranSurahDetailScreen(
+            key: const ValueKey<String>('menu_ayah_mode'),
+            surah: ikhlas,
+            initialFavorite: false,
+            allSurahs: doc.surahs,
+            metadata: doc.metadata,
+            service: fakeService,
+            readingService: readingService,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // البسملة متمركزة في سطر واحد داخل زخرفة بسيطة دون تغيير النص
+      final basmalaFinder = find.text(QuranService.basmalaText);
+      expect(basmalaFinder, findsOneWidget);
+      final basmalaWidget = tester.widget<Text>(basmalaFinder);
+      expect(basmalaWidget.textAlign, TextAlign.center);
+      expect(basmalaWidget.maxLines, 1);
+
+      final firstBody = QuranService.splitLeadingBasmala(
+        112,
+        1,
+        ikhlas.ayahs[0].text,
+      ).text;
+      await tester.longPress(find.text(firstBody));
+      await tester.pumpAndSettle();
+
+      final sheet = find.byType(BottomSheet);
+      expect(sheet, findsOneWidget);
+      expect(copiedTexts, isEmpty);
+      expect(find.byType(SelectableText), findsNothing);
+      expect(find.byType(SelectionArea), findsNothing);
+
+      // الخيارات الجاهزة فقط داخل القائمة السفلية
+      expect(find.descendant(of: sheet, matching: find.text('نسخ الآية')), findsOneWidget);
+      expect(find.descendant(of: sheet, matching: find.text('مشاركة الآية')), findsOneWidget);
+      expect(find.descendant(of: sheet, matching: find.text('تحديد عدة آيات')), findsOneWidget);
+      expect(find.descendant(of: sheet, matching: find.text('حفظ الآية')), findsOneWidget);
+      expect(find.descendant(of: sheet, matching: find.text('تنظيم في مجلدات')), findsOneWidget);
+      expect(find.descendant(of: sheet, matching: find.text('ملاحظة شخصية')), findsOneWidget);
+      expect(find.descendant(of: sheet, matching: find.text('تخصيص')), findsOneWidget);
+      // لا أزرار لميزات غير مبنية داخل القائمة
+      expect(find.descendant(of: sheet, matching: find.text('مشاركة الآية كصورة')), findsNothing);
+      expect(find.descendant(of: sheet, matching: find.text('التفسير')), findsNothing);
+      expect(find.descendant(of: sheet, matching: find.text('كلمة بكلمة')), findsNothing);
+      expect(find.descendant(of: sheet, matching: find.text('الاستماع')), findsNothing);
+
+      // تفعيل التحديد المتعدد ثم اختيار آية ثانية ونسخهما معاً
+      await tester.tap(find.descendant(of: sheet, matching: find.text('تحديد عدة آيات')));
+      await tester.pumpAndSettle();
+      expect(find.text('المحدد: ١'), findsOneWidget);
+
+      await tester.tap(find.text(ikhlas.ayahs[1].text));
+      await tester.pumpAndSettle();
+      expect(find.text('المحدد: ٢'), findsOneWidget);
+
+      await tester.tap(find.text('نسخ المحدد'));
+      await tester.pumpAndSettle();
+      expect(
+        copiedTexts.single,
+        QuranService.formatMultipleAyahsForShare(
+          <QuranAyah>[ikhlas.ayahs[0], ikhlas.ayahs[1]],
+          (n) => doc.findByNumber(n)?.name ?? '',
+        ),
+      );
+      expect(find.text('المحدد: ٢'), findsNothing);
+
+      // التخصيص: إخفاء زر "تنظيم في مجلدات" وحفظ الاختيار
+      await tester.longPress(find.text(firstBody));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(of: find.byType(BottomSheet), matching: find.text('تخصيص')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('تنظيم في مجلدات')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('حفظ')));
+      await tester.pumpAndSettle();
+
+      // فتح القائمة مجدداً يؤكد اختفاء الخيار المخفي
+      await tester.longPress(find.text(firstBody));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: find.byType(BottomSheet), matching: find.text('تنظيم في مجلدات')),
+        findsNothing,
+      );
+      Navigator.of(tester.element(find.byType(BottomSheet).first)).pop();
+      await tester.pumpAndSettle();
+
+      // 2) وضع الصفحات المتصلة: الضغط المطول يفتح القائمة ويحترم التخصيص المحفوظ
+      copiedTexts.clear();
+      await readingService.savePreferences(
+        const QuranReadingPreferences(mode: QuranReadingMode.continuousPages),
+      );
+      await tester.pumpWidget(
+        _wrapRtl(
+          QuranSurahDetailScreen(
+            key: const ValueKey<String>('menu_continuous_mode'),
+            surah: ikhlas,
+            initialFavorite: false,
+            allSurahs: doc.surahs,
+            metadata: doc.metadata,
+            service: fakeService,
+            readingService: readingService,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.longPress(
+        find.byWidgetPredicate((w) => w is Text && w.textSpan != null).first,
+      );
+      await tester.pumpAndSettle();
+      final contSheet = find.byType(BottomSheet);
+      expect(contSheet, findsOneWidget);
+      expect(copiedTexts, isEmpty);
+      expect(find.descendant(of: contSheet, matching: find.text('نسخ الآية')), findsOneWidget);
+      expect(find.descendant(of: contSheet, matching: find.text('تنظيم في مجلدات')), findsNothing);
+      Navigator.of(tester.element(contSheet.first)).pop();
+      await tester.pumpAndSettle();
+
+      // 3) الفاتحة تبقى بسملتها آية 1، والتوبة بلا بسملة
+      final fatiha = doc.findByNumber(1)!;
+      await tester.pumpWidget(
+        _wrapRtl(
+          QuranSurahDetailScreen(
+            key: const ValueKey<String>('basmala_fatiha'),
+            surah: fatiha,
+            initialFavorite: false,
+            allSurahs: doc.surahs,
+            metadata: doc.metadata,
+            service: fakeService,
+            readingService: readingService,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(QuranService.basmalaText), findsNothing);
+      final fatihaPlain = tester
+          .widgetList<Text>(
+            find.byWidgetPredicate((w) => w is Text && w.textSpan != null),
+          )
+          .map((w) => w.textSpan!.toPlainText())
+          .join(' ');
+      expect(fatihaPlain.contains(fatiha.ayahs.first.text), isTrue);
+
+      final tawbah = doc.findByNumber(9)!;
+      await tester.pumpWidget(
+        _wrapRtl(
+          QuranSurahDetailScreen(
+            key: const ValueKey<String>('basmala_tawbah'),
+            surah: tawbah,
+            initialFavorite: false,
+            allSurahs: doc.surahs,
+            metadata: doc.metadata,
+            service: fakeService,
+            readingService: readingService,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(QuranService.basmalaText), findsNothing);
+      expect(find.text(QuranService.basmalaWithShaddaText), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });

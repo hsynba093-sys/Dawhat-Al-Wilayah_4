@@ -10,6 +10,7 @@ import '../khatmah/khatmah_service.dart';
 import '../reader/reader_service.dart';
 import '../settings/settings_controller.dart';
 import 'highlighted_quran_text.dart';
+import 'quran_folder_dialog.dart';
 import 'quran_metadata.dart';
 import 'quran_models.dart';
 import 'quran_reading_service.dart';
@@ -519,59 +520,18 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
   }
 
   Future<String?> _showCreateFolderDialog() async {
-    final l10n = context.l10n;
-    String rawName = '';
-    final created = await showDialog<String>(
+    final created = await showQuranCreateFolderDialog(
       context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: Text(l10n.quranFolderNew),
-          content: TextField(
-            autofocus: true,
-            maxLength: QuranService.maxFolderNameLength,
-            onChanged: (v) => rawName = v,
-            onSubmitted: (v) {
-              final trimmed = v.trim();
-              if (trimmed.isNotEmpty) {
-                Navigator.of(dialogContext).pop(trimmed);
-              }
-            },
-            decoration: InputDecoration(hintText: l10n.quranFolderNameHint),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: Text(l10n.tasbeehCancel),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                final trimmed = rawName.trim();
-                if (trimmed.isEmpty) {
-                  return;
-                }
-                Navigator.of(dialogContext).pop(trimmed);
-              },
-              child: Text(l10n.quranFolderCreate),
-            ),
-          ],
-        );
-      },
+      service: _service,
     );
-    if (created == null || created.isEmpty || !mounted) {
-      return null;
-    }
-    await _service.createFavoriteFolder(created);
-    final folders = await _service.loadFavoriteFolders();
-    if (!mounted) {
+    if (created == null || !mounted) {
       return null;
     }
     setState(() {
-      _favoriteFolders = folders;
-      if (folders.containsKey(created)) {
-        _selectedFolderFilter = created;
-      }
+      _favoriteFolders = created.folders;
+      _selectedFolderFilter = created.createdName;
     });
-    return folders.containsKey(created) ? created : null;
+    return created.createdName;
   }
 
   Future<void> _confirmDeleteFolder(String folderName) async {
@@ -609,83 +569,21 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
     });
   }
 
-  Future<void> _showAssignFolderDialog(String itemKey) async {
-    final l10n = context.l10n;
-    await showDialog<void>(
+  Future<void> _showAssignFolderDialog(String itemKey) {
+    return showQuranAssignFolderDialog(
       context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            final folderNames = _favoriteFolders.keys.toList()..sort();
-            return AlertDialog(
-              title: Text(l10n.quranFolderAssign),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (folderNames.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-                        child: Text(
-                          l10n.quranFolderEmpty,
-                          style: Theme.of(ctx).textTheme.bodyMedium,
-                        ),
-                      ),
-                    for (final name in folderNames)
-                      Material(
-                        type: MaterialType.transparency,
-                        child: CheckboxListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(name),
-                          value:
-                              _favoriteFolders[name]?.contains(itemKey) ?? false,
-                          onChanged: (_) async {
-                            await _service.toggleItemInFolder(name, itemKey);
-                            final refreshed =
-                                await _service.loadFavoriteFolders();
-                            if (!mounted || !ctx.mounted) {
-                              return;
-                            }
-                            setState(() => _favoriteFolders = refreshed);
-                            setDialogState(() {});
-                          },
-                        ),
-                      ),
-                    Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: TextButton.icon(
-                        onPressed: () async {
-                          Navigator.of(dialogContext).pop();
-                          final newFolder = await _showCreateFolderDialog();
-                          if (mounted && newFolder != null) {
-                            await _service.toggleItemInFolder(
-                              newFolder,
-                              itemKey,
-                            );
-                            final refreshed =
-                                await _service.loadFavoriteFolders();
-                            if (mounted) {
-                              setState(() => _favoriteFolders = refreshed);
-                            }
-                          }
-                        },
-                        icon: const Icon(Icons.create_new_folder_outlined),
-                        label: Text(l10n.quranFolderNew),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(dialogContext).pop(),
-                  child: Text(l10n.tasbeehCancel),
-                ),
-              ],
-            );
-          },
-        );
+      service: _service,
+      initialFolders: _favoriteFolders,
+      itemKey: itemKey,
+      onFoldersChanged: (refreshed) {
+        if (mounted) {
+          setState(() => _favoriteFolders = refreshed);
+        }
+      },
+      onFolderCreated: (name) {
+        if (mounted) {
+          setState(() => _selectedFolderFilter = name);
+        }
       },
     );
   }

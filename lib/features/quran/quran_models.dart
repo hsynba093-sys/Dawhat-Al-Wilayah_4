@@ -71,6 +71,25 @@ class QuranSurah {
 
   String get id => 'quran_surah_$number';
 
+  /// يُرجع الآية برقمها بمسار سريع O(1) مع تراجع خطي عند اختلاف الفهرسة.
+  QuranAyah? ayahByNumber(int ayahNumber) {
+    if (ayahNumber < 1) {
+      return null;
+    }
+    final fastIndex = ayahNumber - 1;
+    if (fastIndex >= 0 &&
+        fastIndex < ayahs.length &&
+        ayahs[fastIndex].ayahNumber == ayahNumber) {
+      return ayahs[fastIndex];
+    }
+    for (final ayah in ayahs) {
+      if (ayah.ayahNumber == ayahNumber) {
+        return ayah;
+      }
+    }
+    return null;
+  }
+
   /// يتحقق من مطابقة آية واحدة بفهرسها للبحث بدون تشكيل مع مراعاة الرسم العثماني.
   bool matchesAyahAt(
     int index,

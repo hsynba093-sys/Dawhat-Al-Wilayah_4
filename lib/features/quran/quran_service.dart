@@ -178,6 +178,45 @@ class QuranService {
     return buffer.toString();
   }
 
+  /// ينسق مجموعة آيات محددة بترتيب المصحف للنسخ أو المشاركة،
+  /// مع فصل البسملة المدمجة من الآية الأولى لغير الفاتحة والتوبة واستخدام الأرقام العربية.
+  static String formatMultipleAyahsForShare(
+    Iterable<QuranAyah> ayahs,
+    String Function(int surahNumber) surahNameFor,
+  ) {
+    final sorted = ayahs.toList()
+      ..sort((a, b) {
+        final bySurah = a.surahNumber.compareTo(b.surahNumber);
+        if (bySurah != 0) {
+          return bySurah;
+        }
+        return a.ayahNumber.compareTo(b.ayahNumber);
+      });
+    if (sorted.isEmpty) {
+      return '';
+    }
+    final buffer = StringBuffer();
+    int? currentSurah;
+    for (final ayah in sorted) {
+      if (currentSurah != null && currentSurah != ayah.surahNumber) {
+        buffer.write('\n${surahNameFor(currentSurah)}\n\n');
+      } else if (currentSurah != null) {
+        buffer.write('\n');
+      }
+      currentSurah = ayah.surahNumber;
+      final body = splitLeadingBasmala(
+        ayah.surahNumber,
+        ayah.ayahNumber,
+        ayah.text,
+      ).text;
+      buffer.write('$body ﴿${toArabicDigits(ayah.ayahNumber)}﴾');
+    }
+    if (currentSurah != null) {
+      buffer.write('\n${surahNameFor(currentSurah)}');
+    }
+    return buffer.toString();
+  }
+
   final ReaderService readerService;
 
   /// دالة نقية لتحليل ملف Tanzil Uthmani:

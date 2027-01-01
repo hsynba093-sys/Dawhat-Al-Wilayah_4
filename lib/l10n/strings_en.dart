@@ -1055,6 +1055,30 @@ class StringsEn implements AppStrings {
       'Only the folder will be deleted; favorites remain saved.';
 
   @override
+  String get quranAyahMenuSelectMultiple => 'Select multiple ayahs';
+
+  @override
+  String get quranAyahMenuRemoveBookmark => 'Remove bookmark';
+
+  @override
+  String get quranAyahMenuCustomize => 'Customize';
+
+  @override
+  String get quranAyahMenuCustomizeTitle => 'Customize ayah menu';
+
+  @override
+  String get quranAyahMenuKeepOneHint => 'Keep at least one action visible.';
+
+  @override
+  String get quranSelectedAyahsLabel => 'Selected';
+
+  @override
+  String get quranCopySelected => 'Copy selected';
+
+  @override
+  String get quranShareSelected => 'Share selected';
+
+  @override
   String get quranMemoMode => 'Memorization mode';
 
   @override
