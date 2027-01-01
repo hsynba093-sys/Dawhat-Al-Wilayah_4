@@ -78,6 +78,9 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
   static const Duration _searchDebounceDelay = Duration(milliseconds: 180);
   static const int _maxSearchCacheEntries = 8;
   bool _isLoading = true;
+  QuranAyahMatch? _cachedDailyAyah;
+  int? _cachedDailyAyahDayKey;
+  QuranDocument? _cachedDailyAyahDoc;
 
   @override
   void initState() {
@@ -734,18 +737,18 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
     return null;
   }
 
-  String _formatSurahSubtitle(
-    AppStrings l10n,
-    QuranSurah surah,
-    bool isArabic,
-  ) {
-    final juzLine = _formatSurahJuzLine(l10n, surah, isArabic);
-    final revLine = _formatSurahRevelationLine(l10n, surah);
-    return <String>[
-      if (juzLine != null) juzLine,
-      _formatSurahAyahCountLine(l10n, surah.ayahCount, isArabic),
-      if (revLine != null) revLine,
-    ].join(' • ');
+  QuranAyahMatch? _resolveDailyAyah() {
+    final now = DateTime.now();
+    final dayKey = now.year * 10000 + now.month * 100 + now.day;
+    if (_cachedDailyAyahDayKey == dayKey &&
+        identical(_cachedDailyAyahDoc, _document)) {
+      return _cachedDailyAyah;
+    }
+    final picked = QuranService.pickDailyAyah(_document, now);
+    _cachedDailyAyahDayKey = dayKey;
+    _cachedDailyAyahDoc = _document;
+    _cachedDailyAyah = picked;
+    return picked;
   }
 
   @override
@@ -871,14 +874,20 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
     final juzLine = _formatSurahJuzLine(l10n, surah, isArabic);
     final ayahLine = _formatSurahAyahCountLine(l10n, surah.ayahCount, isArabic);
     final revLine = _formatSurahRevelationLine(l10n, surah);
+    final subtitleLabel = <String>[
+      if (juzLine != null) juzLine,
+      ayahLine,
+      if (revLine != null) revLine,
+    ].join(' • ');
     final infoStyle = Theme.of(context).textTheme.bodySmall?.copyWith(
           color: palette.textSecondary,
           height: 1.25,
         );
 
-    return Semantics(
+    return RepaintBoundary(
+      child: Semantics(
       button: true,
-      label: '${surah.name}، ${_formatSurahSubtitle(l10n, surah, isArabic)}',
+      label: '${surah.name}، $subtitleLabel',
       child: Material(
         color: palette.surface,
         borderRadius: BorderRadius.circular(AppRadii.md),
@@ -1050,6 +1059,7 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
           ),
         ),
       ),
+    ),
     );
   }
 
@@ -1063,7 +1073,7 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
         ? _lastReadAyah!.ayahNumber
         : null;
 
-    final dailyAyah = QuranService.pickDailyAyah(_document, DateTime.now());
+    final dailyAyah = _resolveDailyAyah();
     final headerItems = <Widget>[
       if (lastReadSurah != null && savedLast != null)
         Material(
@@ -1786,7 +1796,8 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
                 );
               }
               final match = _matchedAyahs[index - surahCount];
-              return Material(
+              return RepaintBoundary(
+                child: Material(
                 color: palette.surface,
                 borderRadius: BorderRadius.circular(AppRadii.md),
                 child: InkWell(
@@ -1841,6 +1852,7 @@ class _QuranSurahListScreenState extends State<QuranSurahListScreen> {
                       ],
                     ),
                   ),
+                ),
                 ),
               );
             },

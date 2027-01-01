@@ -56,6 +56,7 @@ class QuranMetadata {
     required this.pageStarts,
     required this.sajdas,
     required this.sajdasByKey,
+    this.hizbStartsCached = const <QuranDivisionStart>[],
   });
 
   static const String assetPath = 'assets/data/quran-data.xml';
@@ -79,6 +80,7 @@ class QuranMetadata {
   final List<QuranDivisionStart> pageStarts;
   final List<QuranSajda> sajdas;
   final Map<String, QuranSajda> sajdasByKey;
+  final List<QuranDivisionStart> hizbStartsCached;
 
   bool get hasSurahNames => surahNames.isNotEmpty;
   bool get hasSurahTranslitNames => surahTranslitNames.isNotEmpty;
@@ -122,20 +124,26 @@ class QuranMetadata {
     int surahNumber,
     int ayahNumber,
   ) {
-    if (divisions.isEmpty) {
+    final len = divisions.length;
+    if (len == 0) {
       return null;
     }
-    int? found;
-    for (final div in divisions) {
+    int low = 0;
+    int high = len - 1;
+    int foundIdx = -1;
+    while (low <= high) {
+      final mid = (low + high) >> 1;
+      final div = divisions[mid];
       final afterOrEqual = surahNumber > div.surahNumber ||
           (surahNumber == div.surahNumber && ayahNumber >= div.ayahNumber);
       if (afterOrEqual) {
-        found = div.number;
+        foundIdx = mid;
+        low = mid + 1;
       } else {
-        break;
+        high = mid - 1;
       }
     }
-    return found ?? divisions.first.number;
+    return foundIdx >= 0 ? divisions[foundIdx].number : divisions.first.number;
   }
 
   /// يحسب رقم الجزء الذي تقع فيه الآية اعتماداً على حدود الأجزاء المقروءة من quran-data.xml.
@@ -168,6 +176,9 @@ class QuranMetadata {
 
   /// بدايات الأحزاب الـ 60 المستخرجة من أرباع الأحزاب (240 ربعاً) في quran-data.xml.
   List<QuranDivisionStart> get hizbStarts {
+    if (hizbStartsCached.isNotEmpty) {
+      return hizbStartsCached;
+    }
     if (hizbQuarters.isEmpty) {
       return const <QuranDivisionStart>[];
     }
@@ -412,6 +423,16 @@ class QuranMetadata {
       return empty;
     }
 
+    final precomputedHizbStarts = <QuranDivisionStart>[
+      for (final q in sortedQuarters)
+        if ((q.number - 1) % 4 == 0)
+          QuranDivisionStart(
+            number: ((q.number - 1) ~/ 4) + 1,
+            surahNumber: q.surahNumber,
+            ayahNumber: q.ayahNumber,
+          ),
+    ];
+
     return QuranMetadata(
       surahNames: Map<int, String>.unmodifiable(names),
       surahTranslitNames: Map<int, String>.unmodifiable(translitNames),
@@ -421,6 +442,8 @@ class QuranMetadata {
       pageStarts: List<QuranDivisionStart>.unmodifiable(sortedPages),
       sajdas: List<QuranSajda>.unmodifiable(sajdaList),
       sajdasByKey: Map<String, QuranSajda>.unmodifiable(sajdaMap),
+      hizbStartsCached:
+          List<QuranDivisionStart>.unmodifiable(precomputedHizbStarts),
     );
   }
 }

@@ -764,6 +764,9 @@ class StringsAr implements AppStrings {
       'خط أسماء السور: خط الغريب، الخطاط علي مشرف، تطوير عبودي عمار (للاستخدام غير التجاري).';
 
   @override
+  String get aboutVersionLabel => 'الإصدار';
+
+  @override
   String get aboutLicensesButton => 'تراخيص الخطوط والمكتبات';
 
   @override

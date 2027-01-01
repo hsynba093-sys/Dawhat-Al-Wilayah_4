@@ -182,6 +182,11 @@ class QuranDocument {
   }
 
   QuranSurah? findByNumber(int number) {
+    if (number >= 1 &&
+        number <= surahs.length &&
+        surahs[number - 1].number == number) {
+      return surahs[number - 1];
+    }
     for (final surah in surahs) {
       if (surah.number == number) {
         return surah;
@@ -237,14 +242,30 @@ class QuranDocument {
     }
     final endSurah = bounds.nextStartSurah ?? 114;
     final ayahs = <QuranAyah>[];
-    for (final surah in surahs) {
+    int startIdx = 0;
+    if (bounds.startSurah >= 1 &&
+        bounds.startSurah <= surahs.length &&
+        surahs[bounds.startSurah - 1].number == bounds.startSurah) {
+      startIdx = bounds.startSurah - 1;
+    }
+    for (int si = startIdx; si < surahs.length; si++) {
+      final surah = surahs[si];
       if (surah.number < bounds.startSurah) {
         continue;
       }
       if (surah.number > endSurah) {
         break;
       }
-      for (final ayah in surah.ayahs) {
+      final surahAyahs = surah.ayahs;
+      int ai = 0;
+      if (surah.number == bounds.startSurah &&
+          bounds.startAyah >= 1 &&
+          bounds.startAyah <= surahAyahs.length &&
+          surahAyahs[bounds.startAyah - 1].ayahNumber == bounds.startAyah) {
+        ai = bounds.startAyah - 1;
+      }
+      for (; ai < surahAyahs.length; ai++) {
+        final ayah = surahAyahs[ai];
         if (surah.number == bounds.startSurah &&
             ayah.ayahNumber < bounds.startAyah) {
           continue;

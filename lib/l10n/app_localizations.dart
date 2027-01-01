@@ -283,6 +283,7 @@ abstract class AppStrings {
   String get aboutSourcesTitle;
   String get aboutQuranSourceShort;
   String get aboutSurahNamesFontAttribution;
+  String get aboutVersionLabel;
   String get aboutLicensesButton;
   String get quranTabSurahs;
   String get quranTabJuz;

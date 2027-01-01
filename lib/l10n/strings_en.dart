@@ -765,6 +765,9 @@ class StringsEn implements AppStrings {
       'Surah names font: Elgharib, calligrapher Ali Moshref, developed by Abody Ammar (for non-commercial use).';
 
   @override
+  String get aboutVersionLabel => 'Version';
+
+  @override
   String get aboutLicensesButton => 'Font & Library Licenses';
 
   @override

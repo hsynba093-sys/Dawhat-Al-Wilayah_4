@@ -592,10 +592,8 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
       if (!_metadata.isAvailable && doc.metadata.isAvailable) {
         _metadata = doc.metadata;
       }
-      if (_allSurahs.isNotEmpty && _metadata.isAvailable) {
-        if (!prevDocAvailable) {
-          _pageDataCache.clear();
-        }
+      if (!prevDocAvailable && _allSurahs.isNotEmpty && _metadata.isAvailable) {
+        _pageDataCache.clear();
         _cachedFullDocument = QuranDocument(
           surahs: _allSurahs,
           totalAyahs: _allSurahs.fold<int>(0, (acc, s) => acc + s.ayahCount),
@@ -608,19 +606,6 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
         targetAyah: _highlightedAyahNumber ?? widget.initialAyahNumber,
       );
     });
-
-    final startAyah = widget.initialAyahNumber ?? 1;
-    _lastSavedOffset = widget.initialScrollOffset;
-    _hasSavedLastRead = true;
-    await _service.saveLastRead(_currentSurah.id, widget.initialScrollOffset);
-    await _service.saveLastReadAyah(_currentSurah.number, startAyah);
-    if (startAyah > 1 || widget.initialScrollOffset > 0) {
-      await _service.saveSurahPosition(
-        _currentSurah.number,
-        startAyah,
-        widget.initialScrollOffset,
-      );
-    }
 
     if (_isContinuousMode) {
       _scheduleEnsureContinuousTargetVisible();
@@ -635,6 +620,19 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
         final target = widget.initialScrollOffset.clamp(0.0, maxExtent);
         _scrollController.jumpTo(target);
       });
+    }
+
+    final startAyah = widget.initialAyahNumber ?? 1;
+    _lastSavedOffset = widget.initialScrollOffset;
+    _hasSavedLastRead = true;
+    await _service.saveLastRead(_currentSurah.id, widget.initialScrollOffset);
+    await _service.saveLastReadAyah(_currentSurah.number, startAyah);
+    if (startAyah > 1 || widget.initialScrollOffset > 0) {
+      await _service.saveSurahPosition(
+        _currentSurah.number,
+        startAyah,
+        widget.initialScrollOffset,
+      );
     }
   }
 
@@ -2653,7 +2651,8 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
                                           pageNum,
                                         ),
                                         onUnmounted: _unmountAyahItem,
-                                        child: Container(
+                                        child: RepaintBoundary(
+                                          child: Container(
                                         key: isTarget ? _targetAyahKey : null,
                                         margin: const EdgeInsets.only(
                                           bottom: AppSpacing.sm,
@@ -3100,6 +3099,7 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
                                           ],
                                         ),
                                       ),
+                                        ),
                                     );
                                         },
                                       );

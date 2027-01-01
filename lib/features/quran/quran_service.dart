@@ -299,26 +299,32 @@ class QuranService {
     );
   }
 
-  Future<QuranMetadata> _loadOptionalMetadata() async {
+  Future<String?> _loadOptionalMetadataXml() async {
     try {
-      final xml = await rootBundle.loadString(metadataAssetPath);
-      return QuranMetadata.parseTanzilXml(xml);
+      return await rootBundle.loadString(metadataAssetPath);
     } catch (_) {
-      return QuranMetadata.empty;
+      return null;
     }
+  }
+
+  static QuranDocument _parseRawBundle(String raw, String? xml) {
+    final metadata = (xml != null && xml.isNotEmpty)
+        ? QuranMetadata.parseTanzilXml(xml)
+        : QuranMetadata.empty;
+    return parseTanzilText(raw, metadata: metadata);
   }
 
   Future<QuranDocument> _loadFromBundle({required bool useCache}) async {
     try {
-      final results = await Future.wait<Object>(<Future<Object>>[
+      final results = await Future.wait<String?>(<Future<String?>>[
         rootBundle.loadString(assetPath),
-        _loadOptionalMetadata(),
+        _loadOptionalMetadataXml(),
       ]);
-      final raw = results[0] as String;
-      final metadata = results[1] as QuranMetadata;
+      final raw = results[0] ?? '';
+      final xml = results[1];
       final parsed = raw.length > _isolateThresholdChars
-          ? await Isolate.run(() => parseTanzilText(raw, metadata: metadata))
-          : parseTanzilText(raw, metadata: metadata);
+          ? await Isolate.run(() => _parseRawBundle(raw, xml))
+          : _parseRawBundle(raw, xml);
       if (useCache && parsed.isAvailable) {
         _cachedDocument = parsed;
       }
