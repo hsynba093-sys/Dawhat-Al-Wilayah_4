@@ -1935,6 +1935,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('المحدد: ١'), findsOneWidget);
 
+      await tester.ensureVisible(find.text(ikhlas.ayahs[1].text));
+      await tester.pumpAndSettle();
       await tester.tap(find.text(ikhlas.ayahs[1].text));
       await tester.pumpAndSettle();
       expect(find.text('المحدد: ٢'), findsOneWidget);
@@ -1951,9 +1953,17 @@ void main() {
       expect(find.text('المحدد: ٢'), findsNothing);
 
       // التخصيص: إخفاء زر "تنظيم في مجلدات" وحفظ الاختيار
+      await tester.ensureVisible(find.text(firstBody));
+      await tester.pumpAndSettle();
       await tester.longPress(find.text(firstBody));
       await tester.pumpAndSettle();
-      await tester.tap(find.descendant(of: find.byType(BottomSheet), matching: find.text('تخصيص')));
+      final customizeItem = find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('تخصيص'),
+      );
+      await tester.ensureVisible(customizeItem);
+      await tester.pumpAndSettle();
+      await tester.tap(customizeItem);
       await tester.pumpAndSettle();
       await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('تنظيم في مجلدات')));
       await tester.pumpAndSettle();
@@ -1961,6 +1971,8 @@ void main() {
       await tester.pumpAndSettle();
 
       // فتح القائمة مجدداً يؤكد اختفاء الخيار المخفي
+      await tester.ensureVisible(find.text(firstBody));
+      await tester.pumpAndSettle();
       await tester.longPress(find.text(firstBody));
       await tester.pumpAndSettle();
       expect(
