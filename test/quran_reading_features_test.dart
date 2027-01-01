@@ -1935,6 +1935,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('المحدد: ١'), findsOneWidget);
 
+      final readingScrollable = find
+          .descendant(
+            of: find.byWidgetPredicate((w) => w is ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+
+      await tester.scrollUntilVisible(
+        find.text(ikhlas.ayahs[1].text),
+        200,
+        scrollable: readingScrollable,
+      );
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.text(ikhlas.ayahs[1].text));
       await tester.pumpAndSettle();
       await tester.tap(find.text(ikhlas.ayahs[1].text));
@@ -1953,6 +1966,12 @@ void main() {
       expect(find.text('المحدد: ٢'), findsNothing);
 
       // التخصيص: إخفاء زر "تنظيم في مجلدات" وحفظ الاختيار
+      await tester.scrollUntilVisible(
+        find.text(firstBody),
+        -200,
+        scrollable: readingScrollable,
+      );
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.text(firstBody));
       await tester.pumpAndSettle();
       await tester.longPress(find.text(firstBody));
@@ -1961,6 +1980,18 @@ void main() {
         of: find.byType(BottomSheet),
         matching: find.text('تخصيص'),
       );
+      final sheetScrollable = find
+          .descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        customizeItem,
+        200,
+        scrollable: sheetScrollable,
+      );
+      await tester.pumpAndSettle();
       await tester.ensureVisible(customizeItem);
       await tester.pumpAndSettle();
       await tester.tap(customizeItem);
@@ -1971,6 +2002,12 @@ void main() {
       await tester.pumpAndSettle();
 
       // فتح القائمة مجدداً يؤكد اختفاء الخيار المخفي
+      await tester.scrollUntilVisible(
+        find.text(firstBody),
+        -200,
+        scrollable: readingScrollable,
+      );
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.text(firstBody));
       await tester.pumpAndSettle();
       await tester.longPress(find.text(firstBody));
