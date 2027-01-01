@@ -510,7 +510,7 @@ void main() {
         number: 1,
         name: 'الفاتحة',
         ayahs: <QuranAyah>[
-          QuranAyah(
+          const QuranAyah(
             surahNumber: 1,
             ayahNumber: 2,
             text: 'ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَـٰلَمِينَ',

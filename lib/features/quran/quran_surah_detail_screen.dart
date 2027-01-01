@@ -2250,13 +2250,13 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
     }
     final pageAyahs = _cachedFullDocument.ayahsOnPage(pageNumber);
     if (pageAyahs.isEmpty) {
-      final empty = (
-        ayahs: const <QuranAyah>[],
-        ayahRefs: const <String>[],
+      const empty = (
+        ayahs: <QuranAyah>[],
+        ayahRefs: <String>[],
         juzNum: null,
         hizbNum: null,
         hasObligatorySajda: false,
-        segments: const <({
+        segments: <({
           int? headingSurahNumber,
           String? headingName,
           String? headingBasmala,
@@ -2379,7 +2379,7 @@ class _QuranSurahDetailScreenState extends State<QuranSurahDetailScreen>
     return _VisibilityTrackedItem<int>(
       key: ValueKey<int>(pageNumber),
       itemId: pageNumber,
-      onMounted: (num, ctx) => _mountPageItem(num, ctx, data.ayahRefs),
+      onMounted: (pageNum, ctx) => _mountPageItem(pageNum, ctx, data.ayahRefs),
       onUnmounted: _unmountPageItem,
       child: RepaintBoundary(
         child: Container(

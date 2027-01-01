@@ -155,7 +155,7 @@ class QuranAyahImageService {
       // خط زخرفي علوي بسيط
       canvas.drawRRect(
         RRect.fromRectAndRadius(
-          Rect.fromLTWH(
+          const Rect.fromLTWH(
             (canvasWidth - accentWidth) / 2,
             outerMargin + 40,
             accentWidth,

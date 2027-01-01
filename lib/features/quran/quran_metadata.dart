@@ -290,7 +290,8 @@ class QuranMetadata {
     dotAll: true,
   );
   static final RegExp _attrPattern = RegExp(
-    r'([a-zA-Z_][\w-]*)\s*=\s*(?:"([^"]*)"|' + r"'([^']*)')",
+    r'([a-zA-Z_][\w-]*)\s*=\s*(?:"([^"]*)"|'
+    r"'([^']*)')",
   );
 
   static Map<String, String> _parseAttributes(String rawAttrs) {

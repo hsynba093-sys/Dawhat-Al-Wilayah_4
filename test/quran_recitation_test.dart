@@ -128,13 +128,11 @@ class _FakeHttpClient implements HttpClient {
 class _FakeRecitationSource implements QuranRecitationSource {
   _FakeRecitationSource({
     this.urlForSurah,
-    this.errorOnResolve,
-    this.enabled = true,
   });
 
   final Future<String> Function(int surahNumber)? urlForSurah;
-  final RecitationException? errorOnResolve;
-  final bool enabled;
+  RecitationException? get errorOnResolve => null;
+  final bool enabled = true;
   int resolveCalls = 0;
 
   @override
@@ -147,8 +145,9 @@ class _FakeRecitationSource implements QuranRecitationSource {
   @override
   Future<String> resolveAudioUrl(int surahNumber) async {
     resolveCalls++;
-    if (errorOnResolve != null) {
-      throw errorOnResolve!;
+    final error = errorOnResolve;
+    if (error != null) {
+      throw error;
     }
     if (urlForSurah != null) {
       return urlForSurah!(surahNumber);
